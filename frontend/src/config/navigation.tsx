@@ -41,7 +41,7 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: 'nav.group.config',
     items: [
       { key: '/devices', icon: <ApiOutlined />, labelKey: 'nav.devices', aliases: ['device', '设备'] },
-      { key: '/dbc', icon: <DatabaseOutlined />, labelKey: 'nav.dbc', aliases: ['dbc', 'can', '信号'] },
+      { key: '/dbc', icon: <DatabaseOutlined />, labelKey: 'nav.dbc', aliases: ['dbc', 'can'] },
     ],
   },
   {
