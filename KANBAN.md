@@ -142,10 +142,9 @@
       `Test/e2e_dbc_ui.py`（Playwright 真浏览器：导入 → 解析配置生成 → 保存 → 重开持久化）
 - [x] 验证：合约套件全 PASS、`run_all.sh` 26 PASS / 3 data-SKIP / 1 hardware-SKIP、
       `npm run build`（tsc + i18n-guard 223 + vite）通过、chunk 无 2-环、安装版独立窗口与 DBC 链路冒烟 PASS
-- [x] **发布口径**：版本四处统一 `2.3.15`；本轮提交仅代码 / 文档 / 测试，PDF、exe、真实厂商素材、
-      `BrowserProfile/` 与临时诊断文件均不入库
-- [ ] 待办：需要 v2.3.15 安装包时按既有流程重打包（本轮未重打，dist 中仍为 v2.3.14 产物）；
-      统一 `/api/dbc/*` 为信封响应（前端已做兼容，暂不破坏现有调用方）
+- [x] **发布口径**：版本四处统一 `2.3.15`；`AITestLab-Setup-v2.3.15.exe`（62,858,537 B）已生成并冒烟 PASS；PDF、exe、真实厂商素材、`BrowserProfile/` 与临时诊断文件均不入库
+- [x] **Issue #24 已关闭**（`completed`，评论附 D1–D7 验收对照与全链路验证数据）
+- [ ] 待办：统一 `/api/dbc/*` 为信封响应（前端已做兼容，暂不破坏现有调用方）；真实 CAN 硬件实机验证
 
 ### v2.3.14 — 四品牌可编程直流电源插件 + 串口/LAN 接口链路回归（2026-11-28，分支 `TestCopilot_LabApp`）
 

@@ -48,18 +48,21 @@ Chrome/Edge 进程，结果只是在用户现有窗口里多开一个标签页�
 | `Test/e2e_dbc_ui.py`（本版新增，真浏览器） | **PASS**：Playwright 以 `locale=zh-CN` 渲染真实 React 页面，通过隐藏 file input 导入唯一 DBC → 列表出现新行 → 详情显示报文与信号 → 「从 DBC 信号生成」写入解析配置 → 保存 → 重开页面仍在；双语文案断言兼容。每次生成唯一 DBC 内容以绕过内容哈希去重；不挂进 `run_all.sh`（保持无浏览器 / 无硬件依赖） |
 | `bash Test/run_all.sh` | **26 套件 PASS / 3 data-SKIP / 1 hardware-SKIP，exit 0**（本版新增 1 套件；真实厂商素材缺失时按设计 SKIP） |
 | `npm run build` | tsc + i18n-guard（A 类基线 223 / B 类零容忍）+ vite build 通过；chunk 依赖图无 2-环 |
-| 安装版真机冒烟 | 静默安装 → 启动安装版 → 独立窗口进程命令行含 `--app=` 与专属 `BrowserProfile` → DBC 导入 / 解析配置链路在打包版同样可用；表格取值改选可见数据行（避开 rc-table 隐藏测量行） |
+| 安装版真机冒烟 | `AITestLab-Setup-v2.3.15.exe`（62,858,537 B）静默安装 rc=0 → 启动安装版 → `/api/health` 返回 `2.3.15` / `degraded=false`；`GET /` 200 且含 hashed entry；`/api/plugins/discovered` 实到 4 个电源插件；DBC 上传 / 列表 / 打包版表格渲染全部通过且无未捕获 JS 异常；独立窗口进程取证含 `--app=` 与专属 `BrowserProfile`；结束后关闭进程 |
 | 版本口径 | `APP_VERSION` / NSIS `!define APP_VERSION` / HISTORY 首章 / KANBAN 抬头 / 运行时 `/api/health` 统一 `2.3.15` |
 
 ### 发布口径与说明
 
 - 本轮提交**只含代码、文档与测试**：8 个修改文件 + 2 个新增测试；手册 PDF、安装包 exe、
   真实厂商 DBC/ASC/BLF 素材、`.build_tmp/` 诊断截图与临时 DBC 均不入库，提交前逐文件核对暂存区。
-- 版本 bump 到 `2.3.15`；`backend/dist/AITestLab-Setup-v2.3.14.exe` 为上一版本地产物，
-  本轮未重新打包，需要 v2.3.15 安装包时按既有流程（vite build → 拷 static → PyInstaller → NSIS）生成，
-  通过 Release 分发。
+- 版本 bump 到 `2.3.15`；**本版已重新打包** `backend/dist/AITestLab-Setup-v2.3.15.exe`
+  （62,858,537 B，vite build → 拷 static → PyInstaller onedir → NSIS），真机冒烟全部 PASS。
+  安装包与 `backend/dist/`、`build/`、`backend/static/`、`frontend/dist/` 均不入库，通过 Release 分发；
+  厂商设备驱动（PCAN-Basic、USB 转串口）无法打包，需用户自装。
+- 已关闭 GitHub **Issue #24**（`state=closed` / `state_reason=completed`）：评论附 D1–D7 验收对照、
+  cantools 交叉数据、v2.3.15 全链路验证与仍存限制。
 - 未做：未把 `/api/dbc/*` 后端统一改成信封响应（前端兼容两种形态，避免破坏已有调用方）；
-  未改 GitHub Issue 状态；未给 DBC 页面补独立分页 / 虚拟滚动。
+  未改其他 GitHub Issue 状态；未给 DBC 页面补独立分页 / 虚拟滚动。
 
 ---
 
