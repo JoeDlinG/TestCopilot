@@ -354,7 +354,7 @@ def _normalize_test_cases(parsed: dict) -> dict:
         if isinstance(steps_raw, list):
             for si, st in enumerate(steps_raw, 1):
                 if isinstance(st, dict):
-                    steps.append({
+                    step = {
                         "step_number": st.get("step_number") or si,
                         "action": st.get("action") or st.get("description")
                         or st.get("step") or "",
@@ -362,7 +362,27 @@ def _normalize_test_cases(parsed: dict) -> dict:
                         or st.get("expectedResult") or st.get("expected") or "",
                         "parameters": st.get("parameters") or {},
                         "device_type": st.get("device_type"),
-                    })
+                    }
+                    # AI-generated structured result parsers (see prompt
+                    # contract). Normalise via the extensible service so bad
+                    # specs are dropped/flagged here instead of at runtime.
+                    parsers_raw = st.get("parsers")
+                    if parsers_raw is not None:
+                        from app.services.parser_spec_service import normalise_parser_specs
+                        specs, problems = normalise_parser_specs(parsers_raw)
+                        if specs:
+                            step["parsers"] = specs
+                        if problems:
+                            logger.info(
+                                "AI parser specs normalised with notes: %s", problems
+                            )
+                    # Keep any future bus-specific step metadata untouched.
+                    for extra_key in ("flow_type", "condition", "true_branch",
+                                      "false_branch", "loop_type", "loop_variable",
+                                      "loop_expression", "loop_body", "duration_ms"):
+                        if extra_key in st and st[extra_key] is not None:
+                            step[extra_key] = st[extra_key]
+                    steps.append(step)
                 elif isinstance(st, str):
                     steps.append({
                         "step_number": si,
@@ -713,7 +733,27 @@ class AIService:
         system_prompt = """You are a test automation expert. Generate structured test cases as a single JSON object: {"test_cases": [...]}.
 
 Each test case object: {name, description, steps, expected_result, parameters, devices_required, tags, flow_description}
-Each step object: {step_number, action, expected_result, parameters, device_type?, flow_type?}
+Each step object: {step_number, action, expected_result, parameters, device_type?, flow_type?, parsers?}
+
+STRUCTURED RESULT PARSERS (attach `parsers` to any step whose device returns data that must be decoded/judged):
+- The platform can parse a device reply into fields and judge them at runtime.
+  Emit `parsers: [ <parser>, ... ]` on that step so verification is automatic
+  instead of a free-text "expected_result" only. Each <parser>:
+  {name, data_type, start, length, unit, hex_field?, conditions?}
+  - data_type: "hex" | "bin" | "bool" | "dec" | "string"
+  - start/length: integer offsets; unit: "bit" | "byte"
+  - hex_field: which "0x.." field of a multi-field reply is the payload
+    ("all" | "0" | "last" | ...). Omit when not needed.
+  - conditions: {min?, max?, equals?: [str, ...]} — min/max are numeric bounds,
+    equals is an OR-list of acceptable values. Omit when only parsing.
+- If the device skill or the requirement supplies a DBC signal, emit the DBC
+  fields too: byte_order ("intel"|"motorola"), is_signed, factor, offset —
+  plus dbc_signal / dbc_message_id for traceability.
+- The spec is bus-agnostic: the same flat shape covers CAN/DBC, LIN and
+  Ethernet byte streams. Only emit fields you actually know from the device
+  skill/DBC data — never invent bit offsets, lengths or DBC fields.
+- Only add `parsers` to receive/query/poll steps that produce a measurable
+  reply. Send-only or delay steps must omit it.
 
 Flow node types:
 - "action" (default): sequential step. No extra fields needed.
@@ -772,6 +812,18 @@ Output ONLY the JSON object. No markdown fences, no explanatory text. Preserve t
         if skill_context:
             system_prompt += f"\n\n{skill_context}"
 
+        # Attach real bus signals (e.g. imported DBC signals) so the AI can
+        # emit `parsers` from actual data instead of inventing bit offsets.
+        # The bus adapter registry decides which sources contribute; adding a
+        # LIN/Ethernet source later needs no change here.
+        try:
+            from app.services.parser_spec_service import build_bus_signal_context
+            bus_context = await build_bus_signal_context(db)
+            if bus_context:
+                system_prompt += f"\n\n{bus_context}"
+        except Exception as exc:
+            logger.info("bus signal context unavailable: %s", exc)
+
         devices_info = ""
         if available_devices:
             devices_info = "\nAvailable devices:\n" + json.dumps(available_devices, indent=2)
@@ -809,6 +861,15 @@ Output ONLY the JSON object. No markdown fences, no explanatory text. Preserve t
             parsed = {"test_cases": []}
         else:
             parsed = _normalize_test_cases(parsed_raw)
+
+        # Anti-hallucination: annotate parser specs that would fail at runtime
+        # (bad offsets / malformed conditions) so the UI can ask for review.
+        # Additive only — never drops a parser here.
+        try:
+            from app.services.parser_spec_service import flag_parser_reviews
+            parsed = flag_parser_reviews(parsed, [])
+        except Exception as exc:
+            logger.info("parser review pass skipped: %s", exc)
 
         return {
             "raw_response": response_text,

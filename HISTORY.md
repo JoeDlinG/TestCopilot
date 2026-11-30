@@ -4,6 +4,55 @@
 
 ---
 
+## 2026-11-30: AI 生成测试用例时直接内置结果解析与判断（v2.3.16）
+
+### 范围
+
+此前 AI 生成的用例只有自由文本 `expected_result`，结构化解析规则（`config.parsers`）必须人工在
+「解析配置」里配。本轮让 AI 在生成阶段就把解析项与判断条件写进步骤，导入后运行时与代码生成器
+**自动**按该规则解析应答并判定——无需人工再配一次。执行引擎（`response_parser` /
+`execution_service` / `codegen_service`）本已原生支持 `config.parsers`，**本轮未改动任何运行时代码**，
+全部改造集中在生成侧，并保留对 LIN / 以太网等总线平滑扩展的能力。
+
+### 设计：可扩展、不动运行时
+
+| 决策 | 说明 |
+|---|---|
+| 单一扩展点 | 新增 `backend/app/services/parser_spec_service.py`：`BusAdapter` 契约 + `ParserSpecRegistry` 注册表 + 通用归一化/校验 + 样例回放 |
+| 总线可插拔 | 注册表内置 `generic` / `can`(DBC) / `lin` / `ethernet`；新总线只需 `register(新Adapter())`，不改归一化代码、不改运行时 |
+| 向后兼容 | ParserSpec 顶层字段（`name/data_type/start/length/unit/hex_field/conditions` 与 DBC 的 `byte_order/is_signed/factor/offset`）保持在运行时读取的原位置；总线来源放 `source.bus` 元数据，运行时忽略未知字段 |
+| 防幻觉 | 归一化丢弃畸形 spec；生成末尾用**同一解析引擎**回放，把会失败的项标 `_review.needs_review` 供人工确认 |
+
+### 改动文件
+
+| 文件 | 内容 |
+|---|---|
+| `backend/app/services/parser_spec_service.py`（新增） | 总线适配器注册表（CAN/LIN/Ethernet 均可注册即插）；`normalise_parser_spec(s)` 通用校验（data_type/unit/length/start/conditions 数值、factor/offset 有限性、DBC byte_order）；`build_bus_signal_context(db)` 通过适配器把真实 DBC 信号注入 AI 上下文；`flag_parser_reviews()` 样例回放标记 |
+| `backend/app/services/ai_service.py` | `generate_test_cases` prompt 增加「结构化解析项」契约（含 bus-agnostic 措辞、禁止编造位偏移）；`_normalize_test_cases` 保留并归一化步骤的 `parsers`，同时保留 flow_type/condition/loop/delay 字段；调用真实总线信号上下文 + 防幻觉标记 |
+| `backend/app/services/testgen_service.py` | `_description_to_flow` 把步骤 `parsers` 写入节点 `config.parsers`（普通 action 与 loop body 两种节点）——与人工配置走**同一存储槽**，运行时/代码生成器立即生效 |
+| `Test/test_ai_parsers.py`（新增） | 7 组门禁：prompt 契约 / 归一化 / 流程落地 / schema 容忍 / 总线扩展注册 / 防幻觉回放 / AI JSON→流程→运行时全链路 |
+| `Test/run_all.sh` | 注册 `test_ai_parsers` 套件 |
+| `HISTORY.md` / `KANBAN.md` | 本记录与看板同步 |
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| `Test/test_ai_parsers.py` | **34 PASS / 0 FAIL**：含 CAN/LIN/Ethernet 注册扩展、未知总线回退 generic、畸形 parsers 丢弃、越界 offset 被回放标记、运行时 `parse_all` 对范围内值判 PASS / 超范围判 FAIL |
+| `bash Test/run_all.sh` | **26 套件 PASS**（新增 `test_ai_parsers`）+ 4 data-SKIP + 1 hardware-SKIP，exit 0 |
+| `npm run build` | tsc + i18n-guard + vite build 通过 |
+| lint / 语法 / 导入 | 0 错误；`ast.parse` 与模块导入全部通过 |
+
+### 说明
+
+- 前端无需改动：导入接口以裸 `dict` 接收并整体透传，AI 产出的 `parsers` 原样进入 `testgen_service`；
+  schema 的 `parsed: Dict[str, Any]` 与 `TestStep.parameters: Dict[str, Any]` 本就是开放式结构。
+- DBC 联动：AI 生成时由 CAN 适配器查询已导入的 DBC 信号作为 prompt 上下文，模型基于真实信号产出
+  `byte_order/is_signed/factor/offset`，避免编造。将来接入 LIN/以太网只需实现其适配器并注册。
+- 版本口径：`APP_VERSION` 升至 `2.3.16`（NSIS / HISTORY 首章 / KANBAN 抬头 / 运行时 `/api/health` 同步）。
+
+---
+
 ## 2026-11-28: DBC 导入「成功但空白」全链路修复 + exe 独立窗口（v2.3.15）
 
 ### 范围

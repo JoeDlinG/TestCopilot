@@ -258,6 +258,13 @@ class TestGenService:
                 "timeout": 5000,
                 "retry_count": 0,
             }
+            # Structured result parsers emitted by the AI (see ai_service
+            # prompt). Written to the SAME config.parsers slot the runtime
+            # engine and code generator already consume, so AI-generated
+            # flows judge automatically just like manually configured ones.
+            parsers = step.get("parsers")
+            if isinstance(parsers, list) and parsers:
+                config["parsers"] = parsers
             config.update(device_fields(step))
 
             if flow_type == "delay":
@@ -400,6 +407,7 @@ class TestGenService:
                         ),
                         "expected": step.get("expected_result", ""),
                         "parameters": step.get("parameters", {}),
+                        **({"parsers": parsers} if isinstance(parsers, list) and parsers else {}),
                         **device_fields(step),
                     },
                 })
