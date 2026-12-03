@@ -4,6 +4,7 @@ POST   /api/dbc/import                 - import DBC from JSON {filename, content
 POST   /api/dbc/upload                 - import DBC from a multipart file upload
 GET    /api/dbc/files                  - list imported DBC files
 GET    /api/dbc/files/{id}             - one file with messages + signals
+DELETE /api/dbc/files/{id}             - delete one file (cascades messages + signals)
 GET    /api/dbc/files/{id}/search?q=   - search messages/signals by name
 GET    /api/dbc/messages/{id}          - one message with its signals
 GET    /api/dbc/signals/{id}           - one signal
@@ -135,6 +136,14 @@ async def get_file(file_id: str, db: AsyncSession = Depends(get_db)):
     if data is None:
         raise HTTPException(status_code=404, detail="DBC 文件不存在")
     return data
+
+
+@router.delete("/files/{file_id}")
+async def delete_file(file_id: str, db: AsyncSession = Depends(get_db)):
+    deleted = await dbc_service.delete_file(db, file_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="DBC 文件不存在")
+    return {"deleted": file_id}
 
 
 @router.get("/files/{file_id}/search")

@@ -206,6 +206,22 @@ class DbcService:
             "messages": [_message_to_dict(m, include_signals=True) for m in msgs],
         }
 
+    async def delete_file(self, db: AsyncSession, file_id: str) -> bool:
+        """Delete a DBC file, cascading to its messages and signals.
+
+        The relationships are loaded up front so the ORM ``delete-orphan``
+        cascade never has to lazy-load in the async session.
+        """
+        f = (await db.execute(
+            select(DbcFile).where(DbcFile.id == file_id)
+            .options(selectinload(DbcFile.messages).selectinload(DbcMessage.signals))
+        )).scalars().first()
+        if f is None:
+            return False
+        await db.delete(f)
+        await db.commit()
+        return True
+
     async def get_message(self, db: AsyncSession, message_id: str) -> Optional[Dict[str, Any]]:
         m = (await db.execute(
             select(DbcMessage).where(DbcMessage.id == message_id)
