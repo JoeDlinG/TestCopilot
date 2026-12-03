@@ -706,6 +706,202 @@ class AIService:
             "usage": result.get("usage"),
         }
 
+    async def chat_stream(
+        self,
+        db: AsyncSession,
+        model_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        input_type: str = "text",
+        skill_protocols: Optional[List[str]] = None,
+        attachments: Optional[List[Dict[str, Any]]] = None,
+    ):
+        """Stream a chat reply, yielding event dicts for /api/ai/chat/stream.
+
+        Mirrors :meth:`chat` (skill context, history, multimodal attachments)
+        but persists the user turn *before* streaming so a client disconnect
+        never loses the user message, and forwards provider deltas as they
+        arrive. Yields, in order:
+
+          {"type": "meta", "session_id": str}
+          {"type": "reasoning", "content": str}   (optional, reasoning models)
+          {"type": "delta", "content": str}
+          {"type": "done", "session_id": str, "usage": dict | None}
+          {"type": "error", "message": str}        (terminal, on failure)
+        """
+        model = await self.get_model(db, model_id)
+        if not model:
+            raise AIModelNotFoundError(model_id)
+
+        skill_context = _build_skill_context(
+            skill_protocols, auto_detect_text=message
+        )
+        if skill_context:
+            system_prompt = (
+                f"{system_prompt}\n\n{skill_context}" if system_prompt else skill_context
+            )
+
+        if not session_id:
+            session_id = generate_short_id("sess")
+
+        provider = _provider_with_min_tokens(model, 16384)
+
+        db.add(ChatHistory(
+            session_id=session_id,
+            role="user",
+            content=message,
+            input_type=input_type,
+        ))
+
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+
+        history_result = await db.execute(
+            select(ChatHistory)
+            .where(ChatHistory.session_id == session_id)
+            .order_by(ChatHistory.created_at.desc())
+            .limit(10)
+        )
+        history = history_result.scalars().all()
+        for h in reversed(history):
+            messages.append({"role": h.role, "content": h.content})
+
+        content = _build_user_content(message, attachments, model.provider)
+        if not messages or messages[-1].get("role") != "user":
+            messages.append({"role": "user", "content": content})
+        else:
+            messages[-1]["content"] = content
+
+        # Persist the user turn now so a mid-stream disconnect keeps it.
+        await db.commit()
+
+        yield {"type": "meta", "session_id": session_id}
+
+        has_images = bool(attachments) and any(
+            (a.get("mime") or "").lower().startswith("image/") and a.get("data")
+            for a in attachments
+        )
+
+        full = ""
+        usage = None
+
+        try:
+            try:
+                async for piece in provider.stream_chat(messages):
+                    if piece.get("reasoning_content"):
+                        yield {"type": "reasoning", "content": piece["reasoning_content"]}
+                    if piece.get("content"):
+                        full += piece["content"]
+                        yield {"type": "delta", "content": piece["content"]}
+            except NotImplementedError:
+                # No native stream — deliver the whole answer as one delta.
+                result = await provider.chat(messages)
+                full = result.get("content") or ""
+                usage = result.get("usage")
+                yield {"type": "delta", "content": full}
+        except Exception as e:
+            if has_images:
+                # Text-only models reject image parts outright; retry without
+                # them (same behaviour as the non-streaming chat()).
+                logger.warning(
+                    "AI chat stream rejected image (%s); retrying text-only: %s",
+                    model.provider, e,
+                )
+                text_only = _build_user_content(message, [
+                    a for a in (attachments or [])
+                    if not (a.get("mime") or "").lower().startswith("image/")
+                ], model.provider)
+                if messages and messages[-1].get("role") == "user":
+                    messages[-1]["content"] = text_only or message
+                try:
+                    result = await provider.chat(messages)
+                    full = (
+                        "⚠️ 当前模型不支持图片输入，已忽略附件图片，仅按文字内容回答：\n\n"
+                        + (result.get("content") or "")
+                    )
+                    usage = result.get("usage")
+                    yield {"type": "delta", "content": full}
+                except Exception as e2:
+                    logger.error(f"AI chat stream error ({model.provider}): {e2}")
+                    await db.rollback()
+                    yield {"type": "error", "message": str(e2)}
+                    return
+            else:
+                logger.error(f"AI chat stream error ({model.provider}): {e}")
+                await db.rollback()
+                yield {"type": "error", "message": str(e)}
+                return
+
+        db.add(ChatHistory(
+            session_id=session_id,
+            role="assistant",
+            content=full,
+        ))
+        await db.commit()
+        yield {"type": "done", "session_id": session_id, "usage": usage}
+
+    # ------------------------------------------------------------------ #
+    # Conversation sessions — list / load / delete grouped ChatHistory
+    # ------------------------------------------------------------------ #
+
+    async def list_sessions(self, db: AsyncSession) -> List[Dict[str, Any]]:
+        """Return distinct conversations, most recently updated first."""
+        rows = (await db.execute(
+            select(ChatHistory).order_by(ChatHistory.created_at.asc())
+        )).scalars().all()
+
+        sessions: Dict[str, Dict[str, Any]] = {}
+        order: List[str] = []
+        for h in rows:
+            if h.session_id not in sessions:
+                order.append(h.session_id)
+                sessions[h.session_id] = {
+                    "message_count": 0,
+                    "updated_at": h.created_at,
+                    "preview": None,
+                }
+            s = sessions[h.session_id]
+            s["message_count"] += 1
+            s["updated_at"] = h.created_at  # asc order → ends on the newest
+            if h.role == "user" and s["preview"] is None:
+                s["preview"] = h.content
+
+        result = []
+        for sid in reversed(order):  # most recent first
+            s = sessions[sid]
+            result.append({
+                "session_id": sid,
+                "preview": (s["preview"] or "").strip()[:80],
+                "message_count": s["message_count"],
+                "updated_at": s["updated_at"].isoformat() if s["updated_at"] else None,
+            })
+        return result
+
+    async def get_session_messages(self, db: AsyncSession, session_id: str) -> List[Dict[str, Any]]:
+        rows = (await db.execute(
+            select(ChatHistory)
+            .where(ChatHistory.session_id == session_id)
+            .order_by(ChatHistory.created_at.asc())
+        )).scalars().all()
+        return [{
+            "role": h.role,
+            "content": h.content,
+            "created_at": h.created_at.isoformat() if h.created_at else None,
+        } for h in rows]
+
+    async def delete_session(self, db: AsyncSession, session_id: str) -> bool:
+        rows = (await db.execute(
+            select(ChatHistory).where(ChatHistory.session_id == session_id)
+        )).scalars().all()
+        if not rows:
+            return False
+        for h in rows:
+            await db.delete(h)
+        await db.commit()
+        return True
+
     async def generate_test_cases(
         self,
         db: AsyncSession,

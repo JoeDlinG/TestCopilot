@@ -13,14 +13,15 @@ POST   /api/ai/query                     - Natural language query
 POST   /api/ai/speech/transcribe         - Speech to text
 """
 import json
-import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.models.models import generate_short_id
 from app.schemas.schemas import (
     AIModelConfigCreate, AIModelConfigUpdate, AIModelConfigResponse,
     AIChatRequest, AIChatResponse,
@@ -166,7 +167,7 @@ def _unwrap_error(e: Exception) -> str:
 
 @router.post("/chat")
 async def chat(data: AIChatRequest, db: AsyncSession = Depends(get_db)):
-    session_id = data.session_id or str(uuid.uuid4())
+    session_id = data.session_id or generate_short_id("sess")
     try:
         result = await ai_service.chat(
             db, data.model_id, data.message, session_id,
@@ -179,6 +180,76 @@ async def chat(data: AIChatRequest, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=400, detail={
             "code": 40007, "message": "AI chat failed", "detail": _unwrap_error(e),
         })
+
+
+def _sse(event: dict) -> str:
+    """Serialise one streaming event as a Server-Sent Event frame.
+
+    Multi-line payloads (a markdown delta can contain ``\\n``) are split into
+    several ``data:`` lines — the SSE spec joins them back with newlines on the
+    client, so the framing survives any content shape.
+    """
+    name = event.get("type", "message")
+    payload = {k: v for k, v in event.items() if k != "type"}
+    data = json.dumps(payload, ensure_ascii=False, default=str)
+    lines = "\n".join(f"data: {ln}" for ln in data.split("\n"))
+    return f"event: {name}\n{lines}\n\n"
+
+
+@router.post("/chat/stream")
+async def chat_stream(data: AIChatRequest, db: AsyncSession = Depends(get_db)):
+    """Stream a chat reply token by token (SSE).
+
+    Reasoning models can take minutes before the first token; streaming lets
+    the UI show progress instead of a silent 180 s wait. Providers without a
+    native stream fall back to a single-shot reply transparently.
+    """
+
+    async def event_stream():
+        try:
+            async for event in ai_service.chat_stream(
+                db, data.model_id, data.message,
+                session_id=data.session_id,
+                system_prompt=data.system_prompt,
+                input_type=data.input_type,
+                skill_protocols=data.skill_protocols,
+                attachments=[a.model_dump() for a in (data.attachments or [])],
+            ):
+                yield _sse(event)
+        except Exception as e:
+            # Errors raised inside the generator (e.g. unknown model) must also
+            # reach the client as a terminal SSE event, not a broken socket.
+            yield _sse({"type": "error", "message": _unwrap_error(e)})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ============ Conversation Sessions ============
+
+@router.get("/sessions")
+async def list_sessions(db: AsyncSession = Depends(get_db)):
+    sessions = await ai_service.list_sessions(db)
+    return {"code": 0, "message": "success", "data": sessions}
+
+
+@router.get("/sessions/{session_id}/messages")
+async def get_session_messages(session_id: str, db: AsyncSession = Depends(get_db)):
+    messages = await ai_service.get_session_messages(db, session_id)
+    return {"code": 0, "message": "success", "data": messages}
+
+
+@router.delete("/sessions/{session_id}")
+async def delete_session(session_id: str, db: AsyncSession = Depends(get_db)):
+    deleted = await ai_service.delete_session(db, session_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail={
+            "code": 40006, "message": "会话不存在",
+        })
+    return {"code": 0, "message": "Session deleted", "data": None}
 
 
 # ============ Test Case Generation ============

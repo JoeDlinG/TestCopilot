@@ -4,6 +4,7 @@ Supports OpenAI, Anthropic Claude, Ollama, LocalAI, vLLM, DeepSeek, MiniMax,
 and custom providers through a unified interface.
 """
 from __future__ import annotations
+import json
 import logging
 from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any, List
@@ -37,6 +38,18 @@ class AIProvider(ABC):
     ) -> Dict[str, Any]:
         """Send a chat completion request."""
         ...
+
+    async def stream_chat(self, messages: List[Dict[str, Any]]):
+        """Stream a chat completion, yielding incremental content dicts.
+
+        Each yielded dict carries exactly one key: ``content`` (a text delta)
+        or ``reasoning_content`` (a reasoning-model thought delta). The base
+        implementation raises ``NotImplementedError`` so callers can fall back
+        to :meth:`chat` for providers without a native stream.
+        """
+        raise NotImplementedError(
+            f"provider '{type(self).__name__}' does not support streaming"
+        )
 
     async def test_connection(self) -> bool:
         """Test if the provider is reachable.
@@ -120,6 +133,54 @@ class OpenAIProvider(AIProvider):
             "usage": data.get("usage", {}),
             "model": data.get("model", self.model_name),
         }
+
+    async def stream_chat(self, messages: List[Dict[str, Any]]):
+        """Stream an OpenAI-compatible ``/chat/completions`` response.
+
+        Covers OpenAI, DeepSeek, Ollama, LocalAI, vLLM, 腾讯混元, 通义千问,
+        文心一言, MiniMax and custom OpenAI-compatible endpoints. Each SSE
+        ``data:`` payload is parsed and its ``delta.content`` /
+        ``delta.reasoning_content`` re-emitted until the ``[DONE]`` sentinel.
+        """
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        payload = {
+            "model": self.model_name,
+            "messages": messages,
+            "stream": True,
+            **self.parameters,
+        }
+
+        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=30.0)) as client:
+            async with client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+            ) as response:
+                self._raise_for_status(response)
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    content = delta.get("content")
+                    reasoning = delta.get("reasoning_content")
+                    if content:
+                        yield {"content": content}
+                    if reasoning:
+                        yield {"reasoning_content": reasoning}
 
 
 class AnthropicProvider(AIProvider):
