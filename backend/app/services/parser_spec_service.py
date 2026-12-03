@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Keep in sync with ResponseParser.DATA_TYPES / UNITS but do not import the
 # runtime module here (avoids a generation->runtime dependency cycle).
@@ -95,25 +95,34 @@ class CanBusAdapter(BusAdapter):
         return problems
 
     async def signal_context(self, db: Any) -> List[Dict[str, Any]]:
-        """Real DBC signals as ParserSpecs, for AI context (anti-hallucination)."""
-        from sqlalchemy import select
-        from app.models.models import DbcSignal
+        """Real DBC signals as canonical ParserSpecs for AI context.
 
-        rows = (await db.execute(select(DbcSignal).limit(40))).scalars().all()
+        Uses the same ``signal_to_parser_spec`` as DbcSignalPicker, so the
+        prompt shows intel/motorola + dbc_message_id instead of the DB's
+        internal little_endian spelling with no frame id at all.
+        """
+        from sqlalchemy import select
+        from app.models.models import DbcSignal, DbcMessage
+        from app.services.dbc_parser import signal_to_parser_spec
+
+        rows = (await db.execute(
+            select(DbcSignal, DbcMessage.message_id)
+            .join(DbcMessage, DbcSignal.message_id_fk == DbcMessage.id)
+            .order_by(DbcMessage.message_id, DbcSignal.start)
+            .limit(40)
+        )).all()
         out: List[Dict[str, Any]] = []
-        for s in rows:
-            base = {
-                "name": s.name, "data_type": "dec", "start": s.start,
-                "length": s.length, "unit": "bit",
-            }
-            if s.byte_order:
-                base.update({
-                    "byte_order": s.byte_order,
-                    "is_signed": bool(s.is_signed),
-                    "factor": s.factor, "offset": s.offset,
-                    "physical_unit": s.physical_unit,
-                })
-            out.append(base)
+        for signal, message_id in rows:
+            out.append(signal_to_parser_spec({
+                "name": signal.name,
+                "start": signal.start,
+                "length": signal.length,
+                "byte_order": signal.byte_order,
+                "is_signed": bool(signal.is_signed),
+                "factor": signal.factor,
+                "offset": signal.offset,
+                "physical_unit": signal.physical_unit,
+            }, message_id=message_id))
         return out
 
 
@@ -200,8 +209,34 @@ def _as_number(value: Any) -> Optional[float]:
 
 
 def _as_int(value: Any, default: int) -> int:
+    """Coerce to int without ever raising on NaN/Inf from an AI model.
+
+    ``int(float('nan'))`` raises ValueError and ``int(float('inf'))`` raises
+    OverflowError. Both used to escape ``normalise_parser_spec`` and turn a
+    single malformed parser item into a 500 for the whole generation.
+    """
     n = _as_number(value)
-    return int(n) if n is not None else default
+    if n is None or not math.isfinite(n):
+        return default
+    return int(n)
+
+
+def _finite_json(value: Any) -> str:
+    """JSON-encode a prompt row with non-finite floats replaced by ``None``.
+
+    DB columns are user-importable; a NaN factor must never leak into the
+    prompt as the non-standard ``NaN`` literal (nor break ``allow_nan=False``).
+    """
+    def clean(item: Any) -> Any:
+        if isinstance(item, float) and not math.isfinite(item):
+            return None
+        if isinstance(item, dict):
+            return {k: clean(v) for k, v in item.items()}
+        if isinstance(item, (list, tuple, set)):
+            return [clean(v) for v in item]
+        return item
+
+    return json.dumps(clean(value), ensure_ascii=False, allow_nan=False)
 
 
 def normalise_parser_spec(
@@ -241,8 +276,12 @@ def normalise_parser_spec(
         return None, problems
     spec["length"] = length
 
-    start = _as_int(raw.get("start"), 0)
-    if start < 0:
+    raw_start = raw.get("start")
+    start_num = _as_number(raw_start)
+    start = _as_int(raw_start, 0)
+    if start_num is not None and not math.isfinite(start_num):
+        problems.append(f"解析项 '{name}' start {raw_start!r} 非法，已归零")
+    elif start < 0:
         problems.append(f"解析项 '{name}' start 为负，已归零")
         start = 0
     spec["start"] = start
@@ -267,9 +306,13 @@ def normalise_parser_spec(
         equals = cond_raw.get("equals")
         if equals is not None:
             if isinstance(equals, (list, tuple, set)):
-                cond["equals"] = [str(e).strip() for e in equals if str(e).strip()]
+                options = [str(e).strip() for e in equals if str(e).strip()]
             else:
-                cond["equals"] = [s.strip() for s in str(equals).split(",") if s.strip()]
+                options = [s.strip() for s in str(equals).split(",") if s.strip()]
+            # An empty OR-list is not a judgement: omit it rather than emit
+            # {"equals": []}, which downstream UIs would render as a rule.
+            if options:
+                cond["equals"] = options
         if cond:
             spec["conditions"] = cond
 
@@ -294,13 +337,33 @@ def normalise_parser_spec(
     if "is_signed" in spec:
         spec["is_signed"] = bool(spec["is_signed"])
 
+    # byte_order has several historical spellings: the DB stores
+    # little_endian/big_endian while DbcSignalPicker emits intel/motorola.
+    # Canonicalise here so runtime, codegen and the CAN adapter all agree,
+    # and so the adapter's validation sees a value it can actually check.
+    if "byte_order" in spec:
+        bo = str(spec["byte_order"]).strip().lower()
+        if bo in ("intel", "little_endian", "little", "1"):
+            spec["byte_order"] = "intel"
+        elif bo in ("motorola", "big_endian", "big", "0"):
+            spec["byte_order"] = "motorola"
+        else:
+            problems.append(f"解析项 '{name}' byte_order {bo!r} 非法，回退 intel")
+            spec["byte_order"] = "intel"
+
     # Source metadata: records which bus produced the spec. Runtime ignores
     # unknown keys, so this is a pure extension slot for LIN/Ethernet.
     source_bus = bus_type
     if source_bus is None and isinstance(raw.get("source"), dict):
         source_bus = raw["source"].get("bus")
     if source_bus is None:
-        source_bus = "generic"
+        # AI output rarely carries the optional ``source.bus`` hint. Infer CAN
+        # from DBC fields, otherwise every AI spec would fall through to the
+        # generic adapter and the CAN validation would never run.
+        if any(k in raw for k in ("byte_order", "dbc_signal", "dbc_message_id")):
+            source_bus = "can"
+        else:
+            source_bus = "generic"
     spec["source"] = {"bus": str(source_bus).lower()}
     if isinstance(raw.get("source"), dict):
         for k, v in raw["source"].items():
@@ -320,7 +383,12 @@ def normalise_parser_specs(
     specs: List[Dict[str, Any]] = []
     problems: List[str] = []
     for i, item in enumerate(raw):
-        spec, errs = normalise_parser_spec(item, i, bus_type=bus_type)
+        try:
+            spec, errs = normalise_parser_spec(item, i, bus_type=bus_type)
+        except Exception as exc:
+            # A single poison item (or a third-party adapter raising) must
+            # never abort generation of the remaining test cases.
+            spec, errs = None, [f"解析项 #{i + 1} 归一化异常，已跳过: {exc}"]
         problems.extend(errs)
         if spec is not None:
             specs.append(spec)
@@ -376,7 +444,7 @@ async def build_bus_signal_context(db: Any) -> str:
         except Exception:
             rows = []
         for row in (rows or [])[:40]:  # cap to keep the prompt bounded
-            lines.append(json.dumps(row, ensure_ascii=False))
+            lines.append(_finite_json(row))
     if not lines:
         return ""
     return (
@@ -415,6 +483,16 @@ def flag_parser_reviews(parsed: Dict[str, Any], samples: List[Any]) -> Dict[str,
     against a zero-filled probe sized from ``length``/``unit`` to catch
     out-of-range and malformed configurations.
     """
+    real_samples = [s for s in (samples or []) if s is not None]
+    probe_only = not real_samples
+    # Without captured replies, a zero-filled 64-byte payload is a purely
+    # structural probe: a judgement failure on zeros is expected, so only
+    # status=="error" (out-of-range / malformed) is flagged. With real
+    # samples, the full needs_review report (including failed judgements)
+    # is used. Previously the "(not probe_samples ...)" branch was dead code
+    # because probe_samples had already been filled with the zero probe.
+    probe_samples = real_samples or ["0x" + "00" * 64]
+
     for case in (parsed.get("test_cases") or []):
         if not isinstance(case, dict):
             continue
@@ -424,18 +502,14 @@ def flag_parser_reviews(parsed: Dict[str, Any], samples: List[Any]) -> Dict[str,
             parsers = step.get("parsers")
             if not isinstance(parsers, list) or not parsers:
                 continue
-            probe_samples = list(samples)
-            if not probe_samples:
-                # Zero payload of generous length — purely structural probe;
-                # judgement failure on zeros is expected and ignored, only
-                # status=="error" (out-of-range/malformed) is flagged.
-                probe_samples = ["0x" + "00" * 64]
             reports = validate_parsers_against_samples(parsers, probe_samples)
             for parser, report in zip(parsers, reports):
-                flagged = any(
-                    r.get("status") == "error" for r in report["samples"]
-                ) or (not probe_samples and report.get("needs_review") and
-                      all(r.get("status") == "error" for r in report["samples"]))
+                if probe_only:
+                    flagged = any(
+                        r.get("status") == "error" for r in report["samples"]
+                    )
+                else:
+                    flagged = bool(report.get("needs_review"))
                 parser["_review"] = {
                     "needs_review": bool(flagged),
                     "detail": "; ".join(

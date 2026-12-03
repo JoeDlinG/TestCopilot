@@ -9,6 +9,7 @@ Covers, in order:
   E. extensibility — bus adapter registry (CAN/LIN/Ethernet) + no core edits
   F. anti-hallucination — sample replay flags bad specs
   G. integration — AI JSON -> normalise -> flow -> runtime parse/judge
+  H. regression — numeric edges, byte_order contract, real bus-signal context
 
 Run:  python Test/test_ai_parsers.py
 """
@@ -233,6 +234,128 @@ def integration_checks():
           str(bad_results))
 
 
+def regression_checks():
+    """Runtime guards for defects found while reviewing v2.3.16.
+
+    These call the real functions (no source-string scanning): a malformed
+    AI parser spec must never abort generation, and the bus context handed to
+    the model must use the same canonical ParserSpec shape as the UI.
+    """
+    print("\n[H] regression: numeric edges / byte_order / bus context")
+    import asyncio
+    from app.services.parser_spec_service import (
+        normalise_parser_spec, normalise_parser_specs, flag_parser_reviews,
+        build_bus_signal_context, CanBusAdapter, _finite_json,
+    )
+
+    # NaN/Inf used to reach int() and raise ValueError/OverflowError, which
+    # escaped _normalize_test_cases and turned the whole generation into 500.
+    for label, value in (("nan", "nan"), ("inf", "inf"), ("1e309", 1e309)):
+        try:
+            spec, problems = normalise_parser_spec({"name": "x", "length": value})
+            check(f"length={label} dropped without raising",
+                  spec is None and any("length" in p for p in problems),
+                  f"{spec} {problems}")
+        except Exception as exc:
+            check(f"length={label} dropped without raising", False,
+                  f"{type(exc).__name__}: {exc}")
+
+    for label, value in (("nan", "nan"), ("inf", float("inf"))):
+        try:
+            spec, problems = normalise_parser_spec(
+                {"name": "x", "length": 1, "start": value})
+            check(f"start={label} clamped without raising",
+                  spec is not None and spec["start"] == 0
+                  and any("start" in p for p in problems), f"{spec} {problems}")
+        except Exception as exc:
+            check(f"start={label} clamped without raising", False,
+                  f"{type(exc).__name__}: {exc}")
+
+    specs, problems = normalise_parser_specs([
+        {"name": "good", "length": 1},
+        {"name": "poison", "length": "nan"},
+        {"name": "good2", "length": 2},
+    ])
+    check("one poison item does not abort the batch",
+          [s["name"] for s in specs] == ["good", "good2"] and len(problems) == 1,
+          f"{[s['name'] for s in specs]} {problems}")
+
+    spec, _ = normalise_parser_spec(
+        {"name": "x", "length": 1, "conditions": {"equals": ""}})
+    check("empty equals does not become a judgement rule",
+          spec is not None and "conditions" not in spec, str(spec))
+
+    for raw_bo, expected in (("little_endian", "intel"), ("big_endian", "motorola"),
+                             ("intel", "intel"), ("motorola", "motorola")):
+        s, probs = normalise_parser_spec(
+            {"name": "s", "length": 8, "byte_order": raw_bo})
+        check(f"byte_order {raw_bo} -> {expected}",
+              s["byte_order"] == expected and s["source"]["bus"] == "can"
+              and not probs, f"{s} {probs}")
+    s, probs = normalise_parser_spec(
+        {"name": "s", "length": 8, "byte_order": "garbage"})
+    check("invalid byte_order falls back with a note",
+          s["byte_order"] == "intel" and any("byte_order" in p for p in probs),
+          f"{s} {probs}")
+
+    # With real captured replies the full needs_review report must be used
+    # (the old extra branch was dead code because the probe was already set).
+    parsed = {"test_cases": [{"steps": [{"parsers": [
+        {"name": "ok", "data_type": "dec", "start": 0, "length": 1, "unit": "byte"},
+        {"name": "never", "data_type": "dec", "start": 0, "length": 1,
+         "unit": "byte", "conditions": {"min": 9999}},
+    ]}]}]}
+    flagged = flag_parser_reviews(parsed, ["0x01"])
+    reviews = {p["name"]: p["_review"]["needs_review"]
+               for p in flagged["test_cases"][0]["steps"][0]["parsers"]}
+    check("real sample: failed judgement is flagged",
+          reviews == {"ok": False, "never": True}, str(reviews))
+
+    encoded = _finite_json({"factor": float("nan"), "nested": [float("inf")]})
+    check("non-finite floats sanitised in prompt JSON",
+          "NaN" not in encoded and "Infinity" not in encoded
+          and "null" in encoded, encoded)
+
+    async def _ctx():
+        from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+        from app.models.models import Base, DbcFile, DbcMessage, DbcSignal
+        eng = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with eng.begin() as conn:
+            await conn.run_sync(lambda c: Base.metadata.create_all(
+                c, tables=[DbcFile.__table__, DbcMessage.__table__,
+                           DbcSignal.__table__]))
+        session = async_sessionmaker(eng, expire_on_commit=False)
+        async with session() as db:
+            db.add_all([
+                DbcFile(id="f1", name="demo", filename="demo.dbc",
+                        sha256="0" * 64, content="BO_ 256 Msg: 8 ECU"),
+                DbcMessage(id="m1", file_id="f1", message_id=0x100,
+                           name="Msg", dlc=8),
+                DbcSignal(id="s1", message_id_fk="m1", name="Speed", start=0,
+                          length=16, byte_order="little_endian", is_signed=False,
+                          factor=0.25, offset=0.0, physical_unit="rpm"),
+            ])
+            await db.commit()
+            rows = await CanBusAdapter().signal_context(db)
+            ctx = await build_bus_signal_context(db)
+        await eng.dispose()
+        return rows, ctx
+
+    try:
+        rows, ctx = asyncio.run(_ctx())
+        check("signal_context returns canonical ParserSpec",
+              len(rows) == 1 and rows[0]["byte_order"] == "intel"
+              and rows[0]["dbc_message_id"] == 256
+              and rows[0]["unit"] == "bit", str(rows[:1]))
+        check("prompt has no DB-internal byte_order spelling",
+              "little_endian" not in ctx and "dbc_message_id" in ctx, ctx[:200])
+    except Exception as exc:
+        check("signal_context returns canonical ParserSpec", False,
+              f"{type(exc).__name__}: {exc}")
+        check("prompt has no DB-internal byte_order spelling", False,
+              f"{type(exc).__name__}: {exc}")
+
+
 def main() -> int:
     print("=" * 60)
     print("AI structured-parser generation guards")
@@ -244,6 +367,7 @@ def main() -> int:
     extensibility_checks()
     anti_hallucination_checks()
     integration_checks()
+    regression_checks()
     print("\n" + "=" * 60)
     print(f"RESULT: {PASSED} passed, {FAILED} failed")
     print("=" * 60)
