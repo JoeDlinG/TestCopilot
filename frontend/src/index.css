@@ -227,3 +227,26 @@ body {
 .md-body th { background: var(--app-surface-muted); font-weight: 600; white-space: nowrap; }
 .md-body hr { border: 0; border-top: 1px solid var(--app-border); margin: 20px 0; }
 .md-body img { max-width: 100%; }
+
+/* ============ AI 助手流式输出光标 ============ */
+@keyframes stream-blink {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0; }
+}
+.stream-cursor {
+  display: inline-block;
+  width: 8px;
+  height: 16px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--app-accent);
+  animation: stream-blink 1s step-end infinite;
+}
+
+/* ============ 响应式：AI 助手会话侧栏 ============ */
+/* 窄屏下收起会话列表，给对话区留出完整宽度（Phase 5）。 */
+@media (max-width: 768px) {
+  .chat-session-list {
+    display: none;
+  }
+}

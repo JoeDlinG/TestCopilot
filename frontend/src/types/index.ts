@@ -145,12 +145,22 @@ export interface AIChatMessage {
   role: 'user' | 'assistant' | 'system'
   content: string
   input_type?: 'text' | 'voice'
+  /** Thinking/reasoning text (DeepSeek-style models emit this before the answer). */
+  reasoning?: string
+  createdAt?: string
 }
 
 export interface AIChatResponse {
   session_id: string
   response: string
   usage?: any
+}
+
+export interface AIChatSession {
+  session_id: string
+  preview?: string
+  message_count: number
+  updated_at?: string | null
 }
 
 export interface NLQueryResult {

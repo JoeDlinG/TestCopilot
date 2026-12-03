@@ -6,18 +6,19 @@ import {
   Upload, Image,
 } from 'antd'
 import {
-  SendOutlined, AudioOutlined, RobotOutlined, UserOutlined,
-  DiffOutlined, SearchOutlined, SettingOutlined,
+  SendOutlined, AudioOutlined,
+  DiffOutlined, SearchOutlined, SettingOutlined, StopOutlined,
   ClearOutlined, ApiOutlined, ImportOutlined, CheckCircleOutlined,
   EyeOutlined, BulbOutlined, SaveOutlined, DeleteOutlined,
   FileMarkdownOutlined, EditOutlined, PaperClipOutlined, FileOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
-import ReactMarkdown from 'react-markdown'
 import { aiAPI, testCaseAPI, pluginAPI, deviceAPI, memoryAPI } from '../services/api'
 import { extractData, extractItems, handleApiError, _errorMessage } from '../services/apiHelper'
 import { useChatStore } from '../stores/chatStore'
 import TestCasePreviewModal from '../components/ai/TestCasePreviewModal'
+import SessionList from '../components/ai/SessionList'
+import MessageBubble from '../components/ai/MessageBubble'
 import type { AIModel, TestCase } from '../types'
 import { useI18n } from '../i18n'
 
@@ -74,6 +75,9 @@ export default function AIChat() {
 
   const setSessionId = useChatStore((s) => s.setSessionId)
   const addMessage = useChatStore((s) => s.addMessage)
+  const appendToLast = useChatStore((s) => s.appendToLast)
+  const appendReasoningToLast = useChatStore((s) => s.appendReasoningToLast)
+  const removeLastAssistant = useChatStore((s) => s.removeLastAssistant)
   const setMessages = useChatStore((s) => s.setMessages)
   const setTestCaseResult = useChatStore((s) => s.setTestCaseResult)
   const setQueryResult = useChatStore((s) => s.setQueryResult)
@@ -83,6 +87,7 @@ export default function AIChat() {
   const setRefineInput = useChatStore((s) => s.setRefineInput)
   const setMemoryProject = useChatStore((s) => s.setMemoryProject)
   const clearStore = useChatStore((s) => s.clear)
+  const bumpSessionVersion = useChatStore((s) => s.bumpSessionVersion)
 
   // --- local UI-only state ---
   const [models, setModels] = useState<AIModel[]>([])
@@ -90,7 +95,8 @@ export default function AIChat() {
   // setup hint never flashes before the request resolves.
   const [modelsLoaded, setModelsLoaded] = useState(false)
   const [activeModel, setActiveModel] = useState<string>('')
-  const [chatLoading, setChatLoading] = useState(false)
+  const [streaming, setStreaming] = useState(false)
+  const [slashIndex, setSlashIndex] = useState(0)
   const [genLoading, setGenLoading] = useState(false)
   const [queryLoading, setQueryLoading] = useState(false)
   const [pluginSkills, setPluginSkills] = useState<any[]>([])
@@ -115,6 +121,7 @@ export default function AIChat() {
   const [memSaving, setMemSaving] = useState(false)
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
   /** Compact device payload sent to the generator (id + protocol + name). */
   const devicePayload = () => (Array.isArray(devices) ? devices : []).map((d: any) => ({
@@ -144,6 +151,15 @@ export default function AIChat() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
+
+  // Esc stops an in-flight generation (Phase 5); harmless when idle.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') abortRef.current?.abort()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const loadDevices = async () => {
     try {
@@ -281,43 +297,89 @@ export default function AIChat() {
     })
   }
 
-  // --- Chat ---
-  const handleChat = async () => {
-    if ((!input.trim() && attachments.length === 0) || !activeModel) return
-    const msg = input.trim()
-    const files = attachmentPayload()
-    addMessage({
-      role: 'user',
-      content: msg || `（${t('label.attachmentOnly')}`,
-    })
-    setInput('')
-    setAttachments([])
-    setChatLoading(true)
-    try {
-      const res = await aiAPI.chat({
+  // --- Chat (streaming) ---
+  const sendChatMessage = async (
+    text: string,
+    files: { name: string; size: number; mime: string; data: string }[],
+    opts?: { includeUserTurn?: boolean },
+  ) => {
+    if (!activeModel || streaming) return
+    const includeUser = opts?.includeUserTurn ?? true
+    const msg = text.trim()
+    if (includeUser) {
+      addMessage({ role: 'user', content: msg || `（${t('label.attachmentOnly')}` })
+    }
+    // Placeholder assistant bubble the stream appends to.
+    addMessage({ role: 'assistant', content: '' })
+    setStreaming(true)
+
+    const controller = new AbortController()
+    abortRef.current = controller
+
+    await aiAPI.chatStream(
+      {
         model_id: activeModel,
         message: msg,
         session_id: sessionId || undefined,
         input_type: 'text',
         skill_protocols: selectedSkills.filter((s) => !s.startsWith('__builtin_')),
         attachments: files,
-      })
-      const data: any = res.data?.data || res.data
-      setSessionId(data?.session_id ?? '')
-      addMessage({ role: 'assistant', content: data?.response ?? t('msg.noResponse') })
-    } catch (err) {
-      const errMsg = _errorMessage(err, `AI ${t('msg.requestFailed')}`)
-      message.error(errMsg)
-      addMessage({ role: 'assistant', content: `⚠️ ${t('msg.requestFailedColon')}${errMsg}` })
-    } finally {
-      setChatLoading(false)
+      },
+      {
+        onMeta: (sid) => setSessionId(sid),
+        onDelta: (c) => appendToLast(c),
+        onReasoning: (c) => appendReasoningToLast(c),
+        onDone: () => { bumpSessionVersion() },
+        onError: (m) => {
+          message.error(m)
+          appendToLast(`\n\n⚠️ ${t('msg.requestFailedColon')}${m}`)
+        },
+      },
+      controller.signal,
+    ).catch((err) => {
+      if (err?.name === 'AbortError') {
+        appendToLast(`\n\n${t('msg.stopped')}`)
+      } else {
+        const errMsg = _errorMessage(err, `AI ${t('msg.requestFailed')}`)
+        message.error(errMsg)
+        appendToLast(`\n\n⚠️ ${t('msg.requestFailedColon')}${errMsg}`)
+      }
+    }).finally(() => {
+      setStreaming(false)
+      abortRef.current = null
+    })
+  }
+
+  const handleChat = () => {
+    if ((!input.trim() && attachments.length === 0) || !activeModel) return
+    if (streaming) return
+    const files = attachmentPayload()
+    sendChatMessage(input.trim(), files)
+    setInput('')
+    setAttachments([])
+  }
+
+  const handleStop = () => {
+    abortRef.current?.abort()
+  }
+
+  const handleRegenerate = () => {
+    if (streaming || !activeModel) return
+    const msgs = useChatStore.getState().messages
+    let lastUserIdx = -1
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === 'user') { lastUserIdx = i; break }
     }
+    if (lastUserIdx < 0) return
+    const text = msgs[lastUserIdx].content
+    removeLastAssistant()
+    sendChatMessage(text, [], { includeUserTurn: false })
   }
 
   // --- Generate test cases ---
-  const handleGenerateTestCases = async () => {
-    if (!input.trim() || !activeModel) return
-    const msg = input.trim()
+  const handleGenerateTestCases = async (textArg?: string) => {
+    const msg = (textArg ?? input).trim()
+    if (!msg || !activeModel) return
     addMessage({ role: 'user', content: msg })
     setGenLoading(true)
     try {
@@ -373,11 +435,12 @@ export default function AIChat() {
     }
   }
 
-  const handleNaturalQuery = async () => {
-    if (!input.trim() || !activeModel) return
+  const handleNaturalQuery = async (textArg?: string) => {
+    const q = (textArg ?? input).trim()
+    if (!q || !activeModel) return
     setQueryLoading(true)
     try {
-      const res = await aiAPI.naturalLanguageQuery({ query: input, model_id: activeModel })
+      const res = await aiAPI.naturalLanguageQuery({ query: q, model_id: activeModel })
       const data: any = res.data?.data || res.data
       setQueryResult(data)
       setActiveTab('query')
@@ -438,6 +501,54 @@ export default function AIChat() {
     setAttachments([])
   }
 
+  // --- Slash commands (Phase 4) ---
+  // Command names come from i18n (so /用例 works in zh, /cases in en) and are
+  // therefore free of hard-coded CJK, which the i18n build gate forbids.
+  const slashCommands = [
+    {
+      key: 'cases',
+      command: '/' + t('cmd.cases'),
+      label: t('btn.generateCases'),
+      desc: t('slash.genDesc'),
+      action: (text: string) => { if (text) handleGenerateTestCases(text) },
+    },
+    {
+      key: 'query',
+      command: '/' + t('cmd.query'),
+      label: t('btn.queryDb'),
+      desc: t('slash.queryDesc'),
+      action: (text: string) => { if (text) handleNaturalQuery(text) },
+    },
+    {
+      key: 'memory',
+      command: '/' + t('cmd.memory'),
+      label: t('tab.memory'),
+      desc: t('slash.memoryDesc'),
+      action: () => setActiveTab('memory'),
+    },
+    {
+      key: 'clear',
+      command: '/' + t('cmd.clear'),
+      label: t('btn.clearChat'),
+      desc: t('slash.clearDesc'),
+      action: () => handleClear(),
+    },
+  ]
+
+  const slashQuery = input.trim()
+  const slashOpen = slashQuery.startsWith('/') && !slashQuery.includes(' ')
+  const slashMatches = slashOpen ? slashCommands.filter((c) => c.command.startsWith(slashQuery)) : []
+  const activeSlash = slashMatches.length
+    ? ((slashIndex % slashMatches.length) + slashMatches.length) % slashMatches.length
+    : 0
+
+  const parseSlashCommand = (text: string): { cmd: typeof slashCommands[number]; text: string } | null => {
+    const m = text.trim().match(/^(\/\S+)\s*(.*)$/)
+    if (!m) return null
+    const cmd = slashCommands.find((c) => c.command === m[1])
+    return cmd ? { cmd, text: m[2] } : null
+  }
+
   const handleVoiceInput = () => {
     message.info(t('msg.voiceHint'))
   }
@@ -451,8 +562,11 @@ export default function AIChat() {
 
   return (
     <div className="page-container">
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
-        <Title level={3} style={{ margin: 0 }}>AI {t('label.assistant')}</Title>
+      <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+        <SessionList />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+            <Title level={3} style={{ margin: 0 }}>AI {t('label.assistant')}</Title>
         <Space>
           <Select
             placeholder={t('ph.pickModel')}
@@ -509,28 +623,18 @@ export default function AIChat() {
             label: t('tab.chat'),
             children: (
               <Card>
-                <div style={OUTPUT_STYLE}>
+                <div style={OUTPUT_STYLE} role="log" aria-live="polite">
                   {messages.length === 0 ? (
                     <Empty description={t('btn.startChat')} image={Empty.PRESENTED_IMAGE_SIMPLE} />
                   ) : (
                     messages.map((msg, i) => (
-                      <div
+                      <MessageBubble
                         key={i}
-                        style={{
-                          display: 'flex', gap: 12,
-                          padding: '12px 0', borderBottom: '1px solid var(--app-border)',
-                        }}
-                      >
-                        <div>
-                          {msg.role === 'assistant'
-                            ? <RobotOutlined style={{ color: 'var(--app-accent)', fontSize: 20 }} />
-                            : <UserOutlined style={{ color: 'var(--app-pass)', fontSize: 20 }} />}
-                        </div>
-                        <div style={{ flex: 1 }}>
-                          <Text strong>{msg.role === 'assistant' ? 'AI' : t('label.user')}</Text>
-                          <ReactMarkdown>{msg.content}</ReactMarkdown>
-                        </div>
-                      </div>
+                        message={msg}
+                        isLast={i === messages.length - 1}
+                        isStreaming={streaming && i === messages.length - 1}
+                        onRegenerate={i === messages.length - 1 ? handleRegenerate : undefined}
+                      />
                     ))
                   )}
                   <div ref={messagesEndRef} />
@@ -795,16 +899,61 @@ export default function AIChat() {
           </div>
         )}
 
-        <TextArea
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder={t('ph.chatInput')}
-          autoSize={{ minRows: 3, maxRows: 6 }}
-          onPressEnter={(e) => {
-            if (!e.shiftKey) { e.preventDefault(); handleChat() }
-          }}
-          disabled={!activeModel}
-        />
+        <div style={{ position: 'relative' }}>
+          <TextArea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder={t('ph.chatInput')}
+            autoSize={{ minRows: 3, maxRows: 6 }}
+            aria-label={t('ph.chatInput')}
+            onKeyDown={(e) => {
+              if (slashOpen && slashMatches.length > 0) {
+                if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIndex((i) => i + 1) }
+                else if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIndex((i) => i - 1) }
+                else if (e.key === 'Escape') { e.preventDefault(); setInput('') }
+              }
+            }}
+            onPressEnter={(e) => {
+              if (e.shiftKey) return
+              e.preventDefault()
+              const parsed = parseSlashCommand(input)
+              if (parsed) {
+                parsed.cmd.action(parsed.text)
+                setInput('')
+              } else {
+                handleChat()
+              }
+            }}
+            disabled={!activeModel}
+          />
+          {slashOpen && slashMatches.length > 0 && (
+            <div
+              style={{
+                position: 'absolute', bottom: '100%', left: 0, right: 0,
+                marginBottom: 4, background: 'var(--app-surface-muted)',
+                border: '1px solid var(--app-border)', borderRadius: 8,
+                boxShadow: '0 4px 16px rgba(0, 0, 0, 0.12)', zIndex: 10,
+                overflow: 'hidden',
+              }}
+            >
+              {slashMatches.map((c, i) => (
+                <div
+                  key={c.command}
+                  onMouseDown={(e) => { e.preventDefault(); c.action(''); setInput('') }}
+                  style={{
+                    display: 'flex', gap: 8, alignItems: 'center', padding: '8px 12px',
+                    cursor: 'pointer',
+                    background: i === activeSlash ? 'var(--app-accent-subtle)' : undefined,
+                  }}
+                >
+                  <Text strong>{c.command}</Text>
+                  <Text>{c.label}</Text>
+                  <Text type="secondary" style={{ fontSize: 12 }}>{c.desc}</Text>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 12 }}>
           <Space>
             <Upload
@@ -835,19 +984,24 @@ export default function AIChat() {
             )}
           </Space>
           <Space>
-            <Button icon={<SearchOutlined />} onClick={handleNaturalQuery}
+            <Button icon={<SearchOutlined />} onClick={() => handleNaturalQuery()}
               disabled={!activeModel || !input.trim()} loading={queryLoading}>{t('btn.queryDb')}</Button>
-            <Button icon={<DiffOutlined />} onClick={handleGenerateTestCases}
+            <Button icon={<DiffOutlined />} onClick={() => handleGenerateTestCases()}
               disabled={!activeModel || !input.trim()} loading={genLoading}>{t('btn.generateCases')}</Button>
-            <Button type="primary" icon={<SendOutlined />} onClick={handleChat}
-              disabled={!activeModel || (!input.trim() && attachments.length === 0)}
-              loading={chatLoading}>{t('btn.send')}</Button>
+            {streaming ? (
+              <Button danger icon={<StopOutlined />} onClick={handleStop}>{t('btn.stopGenerating')}</Button>
+            ) : (
+              <Button type="primary" icon={<SendOutlined />} onClick={handleChat}
+                disabled={!activeModel || (!input.trim() && attachments.length === 0)}>{t('btn.send')}</Button>
+            )}
           </Space>
         </div>
         {attachments.some((a) => a.kind === 'image') && (
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>{t('tip.imageUnsupported')}</Text>
         )}
       </Card>
+        </div>
+      </div>
 
       <TestCasePreviewModal
         open={!!previewCase}

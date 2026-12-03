@@ -90,6 +90,38 @@ export const deviceAPI = {
 }
 
 // AI APIs — use long timeout because reasoning models can take minutes
+export interface StreamHandlers {
+  onMeta?: (sessionId: string) => void
+  onDelta?: (content: string) => void
+  onReasoning?: (content: string) => void
+  onDone?: (data: { session_id: string; usage?: any }) => void
+  onError?: (message: string) => void
+}
+
+/** Dispatch one SSE frame (already split by a blank line) to the handlers. */
+function handleSseFrame(raw: string, handlers: StreamHandlers) {
+  let event = 'message'
+  const dataLines: string[] = []
+  for (const line of raw.split('\n')) {
+    if (line.startsWith('event:')) event = line.slice(6).trim()
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+  }
+  if (dataLines.length === 0) return
+  let data: any
+  try {
+    data = JSON.parse(dataLines.join('\n'))
+  } catch {
+    return
+  }
+  switch (event) {
+    case 'meta': handlers.onMeta?.(data.session_id); break
+    case 'delta': handlers.onDelta?.(data.content ?? ''); break
+    case 'reasoning': handlers.onReasoning?.(data.content ?? ''); break
+    case 'done': handlers.onDone?.(data); break
+    case 'error': handlers.onError?.(data.message ?? 'AI request failed'); break
+  }
+}
+
 export const aiAPI = {
   listModels: () => api.get('/ai/models'),
   createModel: (data: any) => api.post('/ai/models', data),
@@ -98,12 +130,54 @@ export const aiAPI = {
   activateModel: (id: string) => api.post(`/ai/models/${id}/activate`),
   testModel: (id: string) => apiLongTimeout.post(`/ai/models/${id}/test`),
   chat: (data: any) => apiLongTimeout.post('/ai/chat', data),
+  /**
+   * Stream a chat reply over SSE. axios cannot consume a streaming body, so
+   * this uses fetch + ReadableStream directly; the caller owns the
+   * AbortController and cancels it to stop generation.
+   */
+  chatStream: async (data: any, handlers: StreamHandlers, signal?: AbortSignal) => {
+    const resp = await fetch('/api/ai/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+      signal,
+    })
+    if (!resp.ok || !resp.body) {
+      let detail = `HTTP ${resp.status}`
+      try {
+        const body = await resp.json()
+        const d = body?.detail
+        detail = (typeof d === 'object' ? (d?.detail || d?.message) : d) || detail
+      } catch { /* non-JSON error body */ }
+      handlers.onError?.(detail)
+      return
+    }
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+      let idx: number
+      while ((idx = buffer.indexOf('\n\n')) !== -1) {
+        const frame = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 2)
+        if (frame.trim()) handleSseFrame(frame, handlers)
+      }
+    }
+    if (buffer.trim()) handleSseFrame(buffer.trim(), handlers)
+  },
   generateTestCases: (data: any) => apiLongTimeout.post('/ai/generate-testcases', data),
   // Conversational revision of an already generated test-case set
   refineTestCases: (data: any) => apiLongTimeout.post('/ai/refine-testcases', data),
   // Condense a conversation into durable project memory notes
   extractMemory: (data: any) => apiLongTimeout.post('/ai/memory/extract', data),
   naturalLanguageQuery: (data: any) => apiLongTimeout.post('/ai/query', data),
+  // Conversation sessions (multi-conversation sidebar)
+  listSessions: () => api.get('/ai/sessions'),
+  getSessionMessages: (id: string) => api.get(`/ai/sessions/${encodeURIComponent(id)}/messages`),
+  deleteSession: (id: string) => api.delete(`/ai/sessions/${encodeURIComponent(id)}`),
   transcribeSpeech: (file: File) => {
     const formData = new FormData()
     formData.append('file', file)
