@@ -70,6 +70,7 @@ SUITE=(
   test_dbc_real_assets
   test_dc_power_plugins
   test_dc_power_api_chain
+  test_ai_stream_contract
 )
 
 # Hardware-only suites are skipped (not failed) when no MG100 is attached —

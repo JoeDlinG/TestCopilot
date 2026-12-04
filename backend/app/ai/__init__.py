@@ -50,6 +50,15 @@ class AIProvider(ABC):
         raise NotImplementedError(
             f"provider '{type(self).__name__}' does not support streaming"
         )
+        # Unreachable, but REQUIRED: the presence of ``yield`` in the function
+        # body makes this an *async generator*. Without it this method is a
+        # plain coroutine, and ``async for provider.stream_chat(...)`` raises
+        # ``TypeError: 'async for' requires an object with __aiter__`` instead
+        # of the documented NotImplementedError. AIService.chat_stream catches
+        # only NotImplementedError to fall back to a single-shot chat(), so a
+        # plain coroutine silently breaks every provider without a native
+        # stream (currently Anthropic). See Test/test_ai_stream_contract.py.
+        yield  # pragma: no cover
 
     async def test_connection(self) -> bool:
         """Test if the provider is reachable.

@@ -13,6 +13,7 @@ POST   /api/ai/query                     - Natural language query
 POST   /api/ai/speech/transcribe         - Speech to text
 """
 import json
+import math
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
@@ -182,6 +183,27 @@ async def chat(data: AIChatRequest, db: AsyncSession = Depends(get_db)):
         })
 
 
+def _finite_payload(value: Any) -> Any:
+    """Recursively replace non-finite floats with ``None``.
+
+    ``json.dumps`` emits bare ``NaN`` / ``Infinity`` for native floats even
+    when ``default=`` is set (that hook is only called for objects it cannot
+    serialise, not for floats). Those tokens are invalid JSON: the browser's
+    ``JSON.parse`` throws and the frontend SSE handler silently drops the
+    frame — e.g. a ``done`` event whose ``usage`` came from a provider that
+    reports NaN. ``usage`` is a JSON exit point, so normalise it here as
+    required by the project's finite-float rule, and keep ``allow_nan=False``
+    below as a guard so a future payload shape can never leak invalid JSON.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _finite_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_payload(v) for v in value]
+    return value
+
+
 def _sse(event: dict) -> str:
     """Serialise one streaming event as a Server-Sent Event frame.
 
@@ -191,7 +213,8 @@ def _sse(event: dict) -> str:
     """
     name = event.get("type", "message")
     payload = {k: v for k, v in event.items() if k != "type"}
-    data = json.dumps(payload, ensure_ascii=False, default=str)
+    data = json.dumps(_finite_payload(payload), ensure_ascii=False,
+                      default=str, allow_nan=False)
     lines = "\n".join(f"data: {ln}" for ln in data.split("\n"))
     return f"event: {name}\n{lines}\n\n"
 
