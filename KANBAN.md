@@ -1,7 +1,7 @@
 # 项目看板 — AITestLab
 
 > 项目进展与计划同步看板。本文件用于快速同步各模块状态，详细变更见 `HISTORY.md`，使用说明见 `README.md`。
-> 最后更新：2026-12-05（v2.3.17，非全屏窗口布局修复 + AI 助手 CAN DBC 支持，详见 HISTORY.md）
+> 最后更新：2026-12-05（v2.3.18，品牌图标 + 关闭界面即退出后台 + 启动最小化，详见 HISTORY.md）
 
 ---
 
@@ -124,6 +124,8 @@
   「指令/历史」、流程图沉浸模式、项目向导、剩余表格页 `DataTable` 收尾、焦点环与减弱动效
   - 增强功能（#1 → #5 → #4 → Skill/插件编辑器 → 延时/并行执行）在新分支 `feature/flow-enhancements` 上逐个版本推进
 - **v2.3.17**（增强 + 修复版，分支 `TestCopilot_LabApp`）：#36 非全屏缩放布局修复（遍历全站窗口）+ #35 AI 助手 CAN DBC 一等附件与解析 Skill
+- **v2.3.18**（桌面体验版，分支 `TestCopilot_LabApp`）：TestCopilot 品牌图标（exe/安装器/快捷方式/favicon 同源）+
+  关闭界面即结束后台进程（UI 会话守护，刷新与最小化不误杀）+ 启动后控制台自动最小化
 
 ## 🔧 进行中 (In Progress)
 
@@ -132,6 +134,20 @@
 ---
 
 ## ✅ 已完成 (Done) — 最近更新
+
+### v2.3.18 — 品牌图标 + 关闭界面即退出后台 + 启动最小化（2026-12-05，分支 `TestCopilot_LabApp`）
+
+- [x] **应用图标换成 TestCopilot 标识**：`backend/assets/app.ico`（石墨底 + 仪器蓝括号 + 琥珀对勾，九档尺寸）；
+      `make_icon.py` 改为 Pillow 按品牌 SVG 几何绘制（不依赖 `docs/brand/` 与浏览器），favicon 32/64/180 与
+      apple-touch-icon 同源重出；spec / NSIS 向导 / 快捷方式显式指向新图标
+- [x] **关闭或退出界面即结束后台**：`core/session_guard.py` + attach/heartbeat/detach/shutdown 四接口；
+      关窗 8s 后退出，刷新与最小化不误杀，休眠不误判；前端 `useUiSession` 握手 + 顶栏「退出软件」
+- [x] **启动后自动最小化后台窗口**：`run.py::_minimize_console()`（`SW_MINIMIZE` + 说明性窗口标题），
+      开发模式/无头运行不改窗口状态；新增 `AITESTLAB_NO_RELOAD=1` 供无热重载运行
+- [x] **回归门禁**：新增 `test_session_guard`（28 项，注册 `run_all.sh`）+ `e2e_ui_lifecycle`（12 项真实浏览器/进程）
+- [x] 验证：32 套件 0 FAIL（3 需样例数据、1 需 MG100 硬件）；tsc + i18n 守门 223 = 基线；vite 30 chunk、0 个 2-环
+- [x] **发布口径**：版本四处统一 `2.3.18`；`AITestLab-Setup-v2.3.18.exe` 打包；安装版冒烟 7 项 + 真实启动路径 4 项全 PASS
+      （打包期修掉 `SetConsoleTitleW` 写错 DLL 的缺陷，已加源码契约守门）
 
 ### v2.3.17 — 非全屏窗口布局修复 + AI 助手 CAN DBC 支持（2026-12-05，分支 `TestCopilot_LabApp`）
 

@@ -4,6 +4,106 @@
 
 ---
 
+## 2026-12-05: 品牌图标 + 关闭界面即退出后台 + 启动最小化（v2.3.18）
+
+### 范围
+
+本版是一次「桌面使用体验」收口，三项都是用户直接提出的问题：
+
+1. **软件图标仍是旧的红色方框波形图**，与界面里的 TestCopilot 标识不一致；
+2. **关掉界面窗口后后台进程还在跑**，`AITestLab.exe` 与 8000 端口不释放，下次启动会被
+   「已有实例」逻辑接管，看起来像新版本没生效；
+3. **启动后黑色控制台窗口抢在前台**，像启动失败。
+
+分支 `TestCopilot_LabApp`。三项改动不涉及业务逻辑，但触及打包链路（spec / NSIS / 静态资源），
+因此按 SOP 重新打包并做安装版冒烟。
+
+### 1. 应用图标改为 TestCopilot 品牌标识
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| exe 图标 | `backend/static/aitestlab.ico`（红色圆角方块 + 白色波形，`make_icon.py` 生成） | `backend/assets/app.ico`（石墨底 + 仪器蓝括号 + 琥珀对勾，16/20/24/32/40/48/64/128/256 九档） |
+| 安装/卸载向导图标 | `static\aitestlab.ico` | `assets\app.ico` |
+| 桌面/开始菜单快捷方式 | 依赖 exe 图标缓存 | `CreateShortcut` 显式传 `IconFile` + index 0，覆盖旧缓存 |
+| 浏览器标签 / app 窗口任务栏 | `logo-32.png`（旧标记） | `logo-32/64/180.png` + `apple-touch-icon.png` 全部由同一母版重出，`index.html` 声明三个尺寸 |
+
+- 品牌母版来自 `docs/brand/testcopilot-mark.svg`（viewBox 48，stroke 6，`#2296C4` + `#E8A33D`），
+  但 `docs/brand/` 在 `.gitignore` 里，干净 clone 拿不到。因此 `backend/make_icon.py` 改为
+  **用 Pillow 按 SVG 几何直接描边绘制**（拐角按 8px 半径采样、圆头端帽、8× 超采样后降采样），
+  产物 `assets/app.ico` 与 favicon 全部可从仓库内脚本重现，不依赖浏览器或设计目录。
+- 图标放 `backend/assets/` 而不是 `backend/static/`：`static/` 是 vite 构建产物目录，会被
+  `cp -r frontend/dist/*` 覆盖/清理，把图标放那里等于让「最后一次构建」决定品牌。
+- 顺带修掉两个隐患：`backend/static/aitestlab.ico` 是旧图标残留（构建后不会被清理）；
+  快捷方式若不显式给图标，Windows 会沿用改名前的缓存图标，重装后仍显示旧的。
+
+### 2. 关闭 / 退出界面时自动结束后台进程
+
+新增 `backend/app/core/session_guard.py` + 四个接口，前端 `hooks/useUiSession.ts` 负责握手。
+
+| 信号 | 时机 | 服务端处理 |
+|---|---|---|
+| `POST /api/system/ui-attach` | 页面加载（每次加载新 sid） | 会话入集合，解除「待退出」 |
+| `POST /api/system/ui-heartbeat` | 每 4s + `visibilitychange` | 刷新时间戳 + 上报 hidden |
+| `POST /api/system/ui-detach` | `pagehide`（`sendBeacon`） | 会话出集合；集合空则计时 |
+| `POST /api/system/shutdown` | 顶栏「退出软件」+ Popconfirm | 0.35s 后 `os._exit(0)`（先落 clean-exit 标记） |
+
+退出判定（三条，互不干扰）：
+
+- **窗口关闭**：集合空且持续 `DETACH_GRACE=8s` → 退出。**刷新不会**：旧页 detach 后，新页在 8s 内
+  attach，计时清零 —— F5 是白屏的第一处置手段，绝不能把服务端带走。
+- **浏览器崩溃**：可见会话心跳中断 `STALE_GRACE=90s` → 退出。
+- **最小化不退出**：Chromium 会把隐藏页的定时器节流到约 1 次/分钟，所以 hidden 会话**豁免**超时判定；
+  窗口在最小化状态下被关闭时仍会触发 `pagehide`，走第一条规则。
+
+三个实现细节属于「踩过才知道」：
+
+- **心跳不能复活已 detach 的会话**：`pagehide` 前发出的最后一次心跳可能后到，若允许未知 sid 重新入集合，
+  关闭动作会被它抵消，进程要多活 90s 才退。因此未知 sid 的心跳一律忽略；从 bfcache 恢复的页面改用
+  `pageshow(persisted)` 显式重新 attach。
+- **系统休眠不算「UI 死了」**：看门狗自己发现本轮 tick 间隔 > 5×周期时，说明机器睡过，本轮测量作废并
+  把所有会话时间戳重置，避免合盖一夜、开盖即退。
+- **只在真正开了窗口时才武装**：`run.py` 仅在非 `AITESTLAB_NO_BROWSER` 时写 `AITESTLAB_UI_SESSION=1`，
+  所以 TestClient 单测、无头 E2E、重启/更新助手都不受影响；`AITESTLAB_UI_SESSION=0` 可显式关闭。
+
+配套：`AITESTLAB_NO_RELOAD=1` 让开发模式关掉 uvicorn 热重载。否则 reloader 会在守卫退出子进程后
+立刻把子进程拉起来，"关窗口" 永远退不掉 —— 这也是 E2E 最初两轮 flaky 的真因。
+
+前端顶栏新增「退出软件」（`PoweroffOutlined` + Popconfirm，危险色），退出后提示「后台服务已退出，
+请关闭当前窗口」并尝试 `window.close()`。文案入 `messages.ts` 中英双份，未新增硬编码中文。
+
+### 3. 启动后自动最小化后台窗口
+
+`run.py::_minimize_console()`：仅 Windows + 冻结包生效，`GetConsoleWindow()` + `ShowWindow(hwnd, 6)`
+（`SW_MINIMIZE`）把控制台收到任务栏，同时 `SetConsoleTitleW("AITestLab 后台服务 · 关闭界面窗口即自动退出")`
+说明这块黑窗口是什么、什么时候会自己消失。开发模式与无头运行不改窗口状态。
+
+### 验证
+
+| 套件 | 结果 |
+|---|---|
+| `Test/test_session_guard.py`（新增，注册 `run_all.sh`） | 28 项 PASS：三条判定规则 + 刷新/多标签/休眠/迟到心跳 + 四个接口（含 `sendBeacon` 的 `text/plain` 体）+ 源码契约 |
+| `Test/e2e_ui_lifecycle.py`（新增，真实 Chromium + 真实进程） | 12 项 PASS：刷新 12s 后仍健康；关窗口 8s 后进程退出且端口释放；隐藏 12s 不退、再关仍退；点「退出软件」确认后退出 |
+| `npm run build` | `tsc` 通过；i18n 守门 223 = 基线 223；vite 30 chunk，0 个 2-环 |
+| 全量回归 `Test/run_all.sh` | 32 套件、**0 FAIL**（29 PASS，3 套需工作区样例数据的报 data-skip，MG100 硬件套件 skip） |
+| 安装版冒烟（`AITestLab-Setup-v2.3.18.exe` → `D:\AITestLab`） | exe 图标为品牌图标（`ExtractIconEx` 取图核对）；`/api/health` 返回 `2.3.18`；控制台标题为「AITestLab 后台服务…」且 `IsIconic=true`；关闭 UI 窗口后进程退出（7 项断言） |
+| 真实启动路径（等同双击快捷方式） | 4 项 PASS：自行打开 UI 窗口 → 控制台已最小化 → 对窗口发 `WM_CLOSE`（等同点 ×）→ 进程退出 |
+
+打包期发现并修掉一个只在冻结包里才暴露的缺陷：`SetConsoleTitleW` 是 **kernel32** 的导出，
+错误地写在 `user32` 上时源码运行不报错（开发模式本就不执行该分支），冻结包里直接
+`function 'SetConsoleTitleW' not found`，标题没设成功。已改正，并在 `test_session_guard.py`
+加了 `kernel32.SetConsoleTitleW` 的源码契约断言，防止再次写错 DLL。
+
+另一个坑：`/api/system/ui-*` 与 `/api/system/shutdown` 必须注册在 SPA catch-all **之后**
+且用 `POST`。catch-all 只声明 `GET/HEAD`，Starlette 会记住「路径匹配但方法不匹配」的部分匹配，
+只有存在全量匹配时才用 405 兜底，所以这些 POST 仍能正确命中 —— 但把它改成 GET 就会退回 index.html。
+
+### 口径
+
+- 版本四处统一 `2.3.18`（`config.py` / `aitestlab.nsi` / HISTORY 本章 / KANBAN 抬头），
+  NSIS 仍保留 UTF-8 BOM + `Unicode true`。
+
+---
+
 ## 2026-12-05: 非全屏窗口布局修复 + AI 助手 CAN DBC 支持（v2.3.17）
 
 ### 范围
