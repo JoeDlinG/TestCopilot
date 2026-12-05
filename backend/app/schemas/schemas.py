@@ -183,6 +183,9 @@ class TestCaseGenerateRequest(BaseModel):
     # DBC message the user picked to disambiguate a name (issue #35). When set,
     # generation uses exactly that message instead of re-resolving the text.
     dbc_message_id: Optional[str] = None
+    # True when the caller already narrowed available_devices to the devices the
+    # user approved (UI device picker). The server then must not re-scope them.
+    device_scope_confirmed: bool = False
 
 
 class TestCaseGenerateResponse(BaseModel):

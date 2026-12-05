@@ -284,6 +284,7 @@ async def generate_test_cases(data: TestCaseGenerateRequest, db: AsyncSession = 
             db, data.model_id, data.requirements, data.available_devices,
             skill_protocols=data.skill_protocols,
             dbc_message_id=data.dbc_message_id,
+            device_scope_confirmed=data.device_scope_confirmed,
         )
         return {"code": 0, "message": "success", "data": result}
     except Exception as e:

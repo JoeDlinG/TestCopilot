@@ -89,17 +89,93 @@ def _build_user_content(
     return parts
 
 
+_SEPARATOR_RE = re.compile(r"[^0-9a-zA-Z\u4e00-\u9fff]+")
+
+
+def _norm_token(value: str) -> str:
+    """Lower-case and strip separators so "Mini-Gateway 100" == "minigateway100"."""
+    return _SEPARATOR_RE.sub("", (value or "").lower())
+
+
+def _device_needles(device: Dict[str, Any]) -> List[str]:
+    """Name aliases that count as naming this device in the requirement text.
+
+    The protocol is handled separately by the caller. ``type`` is deliberately
+    excluded: it is a generic category ("can", "serial"), so "CAN消息" would
+    otherwise match every CAN adapter. The common short form (initials of the
+    name plus its trailing digits, "Mini Gateway 100" → "mg100") is added for
+    ASCII names.
+    """
+    out: List[str] = []
+    name = str(device.get("name") or "")
+    token = _norm_token(name)
+    if len(token) >= 3:
+        out.append(token)
+
+    words = [w for w in _SEPARATOR_RE.split(name) if w]
+    if len(words) >= 2 and all(w.isascii() for w in words):
+        letters = "".join(w[0] for w in words if w[0].isalpha()).lower()
+        digits = "".join(w for w in words if w.isdigit())
+        alias = f"{letters}{digits}"
+        if len(alias) >= 3 and alias not in out:
+            out.append(alias)
+    return out
+
+
+def _scope_devices(
+    available_devices: Optional[List[Dict[str, Any]]],
+    requirements: str,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
+    """Keep only the devices the requirement actually names.
+
+    Registration is not intent: before this, the generator received *every*
+    device, so "let the gateway receive a frame" also handed the model an
+    unrelated CAN adapter — which it then used as the stimulus sender. When
+    nothing matches, all devices are returned (the UI is expected to ask the
+    user) and the prompt forbids adding devices outside the list.
+    """
+    devices = [d for d in (available_devices or []) if isinstance(d, dict)]
+    if not devices:
+        return [], [], False
+
+    text = _norm_token(requirements or "")
+    if not text:
+        return devices, [], False
+
+    # Name/alias hits win over protocol hits: two units can share a protocol,
+    # and a request that names one model must not drag the other along.
+    by_name: List[Dict[str, Any]] = []
+    by_protocol: List[Dict[str, Any]] = []
+    for device in devices:
+        protocol = _norm_token(str(device.get("protocol") or ""))
+        if any(n and n in text for n in _device_needles(device)):
+            by_name.append(device)
+        elif protocol and len(protocol) >= 3 and protocol in text:
+            by_protocol.append(device)
+
+    used = by_name or by_protocol
+    if not used:
+        return devices, [], False
+
+    dropped = [d for d in devices if d not in used]
+    return used, dropped, True
+
+
 def _build_skill_context(
     skill_protocols: Optional[List[str]],
     *,
     auto_detect_text: Optional[str] = None,
+    allowed_protocols: Optional[List[str]] = None,
 ) -> str:
     """Assemble plugin skill + manual markdown into an AI context block.
 
     ``skill_protocols`` are explicitly requested protocols; if
     ``auto_detect_text`` is given, skills whose name/keywords appear in the
     text are auto-attached as well (so "用 Mini Gateway 100 生成测试用例"
-    works without manual import).
+    works without manual import). ``allowed_protocols`` narrows *auto-detected*
+    skills to devices that are actually in scope — a mention of "CAN" must not
+    pull in an unrelated adapter's command syntax. Explicitly selected skills
+    are always kept.
     """
     from app.services.dbc_ai import BUILTIN_DBC_SKILL
 
@@ -110,8 +186,14 @@ def _build_skill_context(
     ]
     if auto_detect_text:
         try:
+            allowed = {p for p in (allowed_protocols or []) if p}
             for p in plugin_service.match_skills_for_text(auto_detect_text):
                 if p not in protocols and p != BUILTIN_DBC_SKILL:
+                    if allowed and p not in allowed:
+                        logger.info(
+                            "skill '%s' auto-detected but out of device scope — skipped", p
+                        )
+                        continue
                     protocols.append(p)
         except Exception as e:
             logger.warning(f"Skill auto-detection failed: {e}")
@@ -954,6 +1036,7 @@ class AIService:
         available_devices: Optional[List[Dict[str, Any]]] = None,
         skill_protocols: Optional[List[str]] = None,
         dbc_message_id: Optional[str] = None,
+        device_scope_confirmed: bool = False,
     ) -> dict:
         # CAN DBC gate (issue #35). A request that names a message which does
         # not exist, is ambiguous, or asks for an out-of-range signal value must
@@ -981,6 +1064,42 @@ class AIService:
                 "usage": None,
                 "dbc": _sanitize_json(dbc_intent),
             }
+
+        # Device scope (issue #36 follow-up), checked AFTER the DBC gate so a
+        # bad frame reference is still refused on the first call. When the
+        # requirement names no device, the model is NOT called: the UI must ask
+        # the user which devices this run may use, then resend with
+        # ``device_scope_confirmed``.
+        if not device_scope_confirmed:
+            devices_used, devices_dropped, devices_matched = _scope_devices(
+                available_devices, requirements
+            )
+            if available_devices and not devices_matched:
+                return {
+                    "raw_response": "",
+                    "parsed": {"test_cases": []},
+                    "usage": None,
+                    "device_scope": _sanitize_json({
+                        "status": "needs_confirmation",
+                        "matched": False,
+                        "candidates": [
+                            {
+                                "id": d.get("id"),
+                                "name": d.get("name"),
+                                "protocol": d.get("protocol"),
+                                "type": d.get("type"),
+                                "status": d.get("status"),
+                            }
+                            for d in devices_used
+                        ],
+                        "used": [],
+                        "excluded": [],
+                    }),
+                }
+        else:
+            devices_used = [d for d in (available_devices or []) if isinstance(d, dict)]
+            devices_dropped = []
+            devices_matched = True
 
         # Use active model if none specified
         if model_id:
@@ -1036,18 +1155,32 @@ COMMAND RULES (critical — the platform executes these commands against real ha
   `can.send(...)`, `write("...")`). The device does not execute Python code — it would
   be skipped silently. Use the command syntax of the selected device skill.
 - Follow the command syntax of the attached device skills (provided below) exactly.
-- "Every N ms / periodic / cyclic" requirements MUST be expressed with the device's own
-  periodic capability (e.g. PeakCAN `send_periodic` with `period_ms` set to the requested
-  interval, Mini Gateway 100 PROCESS) — `period_ms` is a parameter, set it to what the
-  requirement asks (200, 500, ...), never a hardcoded value. Only fall back to a loop +
-  delay node when the device has no periodic feature.
+- "Every N ms / periodic / cyclic" requirements MUST be expressed with the
+  selected device's own periodic command, exactly as its skill defines it
+  (`period_ms` or equivalent is a parameter — set it to what the requirement
+  asks, e.g. 200 or 500, never a hardcoded value). Only fall back to a loop +
+  delay node when that device has no periodic feature.
 - Set each step's `device_type` to the target device's protocol or name so the generated
   flow binds the step to the right device.
 
-MULTI-DEVICE RULE (applies whenever the requirement touches two or more devices):
-Operations and commands that target different devices MUST NOT be merged into one
-sequential flow. Split them into separate, independent test cases — one per device —
-so each becomes its own parallel flow that can be started and judged on its own.
+DEVICE SCOPE (hard rule — read this before writing any step):
+- "Available devices" is the COMPLETE and ONLY set of devices you may use. Never
+  name, mention, or add a device that is not in that list — not in `devices_required`,
+  not in a step, not in a case title.
+- Use a device only when the requirement refers to it. Registration is not intent.
+- NEVER invent a stimulus / sender device that the requirement did not ask for. If a
+  receive step needs a frame on the bus but no sender was requested, do not add one:
+  describe the receive flow on its own and state in `description`/`expected_result`
+  that an external stimulus source is required.
+- If the requirement names no device at all, use only the devices listed in
+  "Available devices" for the operations it asks for, and do not invent extra roles.
+
+MULTI-DEVICE RULE (applies ONLY when the requirement text explicitly names two or more devices):
+- The number of entries in "Available devices" is NOT a trigger. A single named device
+  always yields flows that use that device alone.
+- When the requirement does name several devices, operations targeting different devices
+  MUST NOT be merged into one sequential flow. Split them into separate, independent
+  test cases — one per NAMED device — so each is its own parallel flow.
 For every such case:
 - "devices_required": exactly ONE device (the one this lane drives).
 - "name": suffix with the device, e.g. "<功能> · <设备A>", "<功能> · <设备B>".
@@ -1056,26 +1189,29 @@ For every such case:
 - Keep each flow self-contained (its own start → steps → end). Do not reference step
   outputs of another device's case; if two devices must be synchronised, insert a
   "delay" step instead of a cross-device dependency.
-Default to two parallel flows when the requirement mentions exactly two devices; use
-one independent flow per device when there are more.
 
-SEND/RECEIVE TIMING ALIGNMENT (cross-device send<->receive, e.g. PeakCAN sends, Mini Gateway 100 MSGRX):
-- A receive/poll command (e.g. MG100 `MSGRX`) only returns data that is on the bus AT THE MOMENT it
-  runs — a frame sent afterwards is missed. NEVER emit "sender sends once, then receiver polls once"
-  as a strict sequential pair.
-- Make the sender and receiver OVERLAP in time: have the sender transmit repeatedly/periodically
-  (PeakCAN `send_periodic` with `period_ms`; MG100 `PROCESS` MSGTX), and have the receiver poll during
-  that same window (repeated `MSGRX`, or a loop + delay), so a fresh frame is always available when
-  the receiver reads.
-- Mind MG100 RX filtering: a configured RX ID is only read while `MSGRX` runs (with no RX config it
-  monitors every bus message). Align the receiver's `MSGRX` with the sender's transmission window.
+SEND/RECEIVE TIMING ALIGNMENT (only when the requirement explicitly asks for a sender
+and a receiver as two named devices):
+- A receive/poll command only returns data that is on the bus AT THE MOMENT it runs —
+  a frame sent afterwards is missed. NEVER emit "sender sends once, then receiver polls
+  once" as a strict sequential pair.
+- Make the sender and receiver OVERLAP in time: the sender transmits repeatedly with its
+  own periodic command, and the receiver polls during that same window, so a fresh frame
+  is always available when the receiver reads.
+- Mind the receiver's RX filter: a configured RX ID is only read while the poll command
+  runs (with no RX filter it monitors every bus message). Align the receiver's polling
+  with the sender's transmission window.
 
 Output ONLY the JSON object. No markdown fences, no explanatory text. Preserve this exact top-level key: "test_cases" (array)."""
 
         # Attach plugin skills (explicit + auto-detected from requirements) so
         # generated test cases follow the device's real command protocol.
+        # Auto-detected skills are limited to in-scope devices, otherwise a
+        # passing mention of "CAN" injects every adapter's syntax.
         skill_context = _build_skill_context(
-            skill_protocols, auto_detect_text=requirements
+            skill_protocols,
+            auto_detect_text=requirements,
+            allowed_protocols=[str(d.get("protocol") or "") for d in devices_used],
         )
         if skill_context:
             system_prompt += f"\n\n{skill_context}"
@@ -1097,8 +1233,8 @@ Output ONLY the JSON object. No markdown fences, no explanatory text. Preserve t
             logger.info("bus signal context unavailable: %s", exc)
 
         devices_info = ""
-        if available_devices:
-            devices_info = "\nAvailable devices:\n" + json.dumps(available_devices, indent=2)
+        if devices_used:
+            devices_info = "\nAvailable devices:\n" + json.dumps(devices_used, indent=2)
 
         messages = [
             {"role": "system", "content": system_prompt},
@@ -1158,6 +1294,11 @@ Output ONLY the JSON object. No markdown fences, no explanatory text. Preserve t
             "usage": _sanitize_json(result.get("usage")),
             "dbc": _sanitize_json({
                 k: v for k, v in dbc_intent.items() if k != "context"
+            }),
+            "device_scope": _sanitize_json({
+                "matched": devices_matched,
+                "used": [d.get("name") for d in devices_used],
+                "excluded": [d.get("name") for d in devices_dropped],
             }),
         }
 
@@ -1306,7 +1447,12 @@ Rules:
 Output ONLY the JSON object."""
 
         skill_context = _build_skill_context(
-            skill_protocols, auto_detect_text=instruction
+            skill_protocols,
+            auto_detect_text=instruction,
+            allowed_protocols=[
+                str(d.get("protocol") or "")
+                for d in (available_devices or []) if isinstance(d, dict)
+            ],
         )
         if skill_context:
             system_prompt += f"\n\n{skill_context}"

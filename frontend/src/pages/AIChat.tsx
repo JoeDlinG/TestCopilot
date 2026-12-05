@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   Card, Input, Button, Select, Space, Typography, message, Tag,
   Collapse, Empty, List, Tabs, Tooltip, Modal, Divider, Alert,
-  Upload, Image,
+  Upload, Image, Checkbox,
 } from 'antd'
 import {
   SendOutlined, AudioOutlined,
@@ -60,6 +60,42 @@ interface Attachment {
 }
 
 const isDbcFile = (file: File) => /\.dbc$/i.test(file.name || '')
+
+/**
+ * Device scoping (issue #36 follow-up). Mirrors the server rule in
+ * `ai_service._scope_devices`: only devices actually named in the requirement
+ * may be handed to the generator, otherwise a request like "let the gateway
+ * receive a frame" also lets the model add an unrelated CAN adapter as the
+ * stimulus sender.
+ */
+const normToken = (value: string) => (value || '').toLowerCase().replace(/[^0-9a-z\u4e00-\u9fff]+/g, '')
+
+const deviceNeedles = (device: any): string[] => {
+  const name = String(device?.name || '')
+  const out: string[] = []
+  const token = normToken(name)
+  if (token.length >= 3) out.push(token)
+  const words = name.split(/[^0-9a-zA-Z\u4e00-\u9fff]+/).filter(Boolean)
+  if (words.length >= 2 && words.every((w) => /^[\x00-\x7F]+$/.test(w))) {
+    const letters = words.filter((w) => /^[a-zA-Z]/.test(w)).map((w) => w[0].toLowerCase()).join('')
+    const digits = words.filter((w) => /^\d+$/.test(w)).join('')
+    const alias = `${letters}${digits}`
+    if (alias.length >= 3 && !out.includes(alias)) out.push(alias)
+  }
+  return out
+}
+
+/** Devices a requirement names; empty when it names none. */
+const matchDevicesForText = (devices: any[], text: string): any[] => {
+  const norm = normToken(text)
+  if (!norm || devices.length === 0) return []
+  const byName = devices.filter((d) => deviceNeedles(d).some((n) => n && norm.includes(n)))
+  if (byName.length > 0) return byName
+  return devices.filter((d) => {
+    const protocol = normToken(String(d?.protocol || ''))
+    return protocol.length >= 3 && norm.includes(protocol)
+  })
+}
 
 const readFileAsBase64 = (file: File, t: (k: string) => string): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -131,6 +167,13 @@ export default function AIChat() {
   const [dbcCandidates, setDbcCandidates] = useState<any[]>([])
   const [dbcPickOpen, setDbcPickOpen] = useState(false)
   const [dbcPendingText, setDbcPendingText] = useState('')
+  // Device scope confirmation: opened only when the requirement names no device.
+  const [devicePickOpen, setDevicePickOpen] = useState(false)
+  const [devicePickIds, setDevicePickIds] = useState<string[]>([])
+  const [devicePickCandidates, setDevicePickCandidates] = useState<any[]>([])
+  const [devicePickText, setDevicePickText] = useState('')
+  const [devicePickDbcId, setDevicePickDbcId] = useState<string | undefined>(undefined)
+  const [scopeUsed, setScopeUsed] = useState<string[]>([])
 
   // --- project memory ---
   const [memories, setMemories] = useState<any[]>([])
@@ -453,10 +496,34 @@ export default function AIChat() {
   }
 
   // --- Generate test cases ---
-  const handleGenerateTestCases = async (textArg?: string, dbcMessageId?: string) => {
+  const handleGenerateTestCases = async (
+    textArg?: string,
+    dbcMessageId?: string,
+    scope?: { deviceIds: string[]; skipUserEcho?: boolean },
+  ) => {
     const msg = (textArg ?? input).trim()
     if (!msg || !activeModel) return
-    addMessage({ role: 'user', content: msg })
+
+    // Narrow the device list to the ones the requirement names. When it names
+    // none, the full list is sent but *unconfirmed*: the server refuses to call
+    // the model and returns the candidates, so the user picks before anything
+    // is generated (and a DBC refusal still wins, because it is checked first).
+    let deviceIds = scope?.deviceIds
+    let requestDevices = devicePayload()
+    if (!deviceIds) {
+      const matched = matchDevicesForText(devices, msg)
+      if (matched.length > 0) {
+        deviceIds = matched.map((d: any) => d.id)
+        requestDevices = devicePayload().filter((d: any) => deviceIds!.includes(d.id))
+      }
+    } else {
+      requestDevices = devicePayload().filter((d: any) => deviceIds!.includes(d.id))
+    }
+    const scopedDevices = requestDevices
+
+    if (!scope?.skipUserEcho) {
+      addMessage({ role: 'user', content: msg })
+    }
     setGenLoading(true)
     setDbcRefusal('')
     setDbcCandidates([])
@@ -466,10 +533,24 @@ export default function AIChat() {
         model_id: activeModel,
         input_type: 'text',
         skill_protocols: selectedSkills.filter((s) => s !== BUILTIN_TESTGEN),
-        available_devices: devicePayload(),
+        available_devices: requestDevices,
+        device_scope_confirmed: !!deviceIds,
         ...(dbcMessageId ? { dbc_message_id: dbcMessageId } : {}),
       })
       const data: any = res.data?.data || res.data
+
+      // Device scope needs the user's decision (server did not call the model).
+      if (data?.device_scope?.status === 'needs_confirmation') {
+        const cands = Array.isArray(data.device_scope.candidates)
+          ? data.device_scope.candidates
+          : []
+        setDevicePickCandidates(cands.length > 0 ? cands : devices)
+        setDevicePickText(msg)
+        setDevicePickDbcId(dbcMessageId)
+        setDevicePickIds([])
+        setDevicePickOpen(true)
+        return
+      }
       const dbc = data?.dbc
       const refused = dbc && dbc.status && dbc.status !== 'skipped' && dbc.status !== 'ok'
       if (refused) {
@@ -491,6 +572,7 @@ export default function AIChat() {
         return
       }
       setDbcInfo(dbc && dbc.status === 'ok' ? dbc : null)
+      setScopeUsed(scopedDevices.map((d: any) => d.name))
       setTestCaseResult(data)
       setRefineLog([])
       if (data?.raw_response) {
@@ -847,6 +929,15 @@ export default function AIChat() {
                             </Space>
                           }
                         />
+                      )}
+
+                      {scopeUsed.length > 0 && (
+                        <Text
+                          type="secondary"
+                          style={{ display: 'block', marginBottom: 12, fontSize: 12 }}
+                        >
+                          {t('ai.scopeUsed')}: {scopeUsed.join('、')}
+                        </Text>
                       )}
 
                       {caseCount > 0 ? (
@@ -1275,6 +1366,55 @@ export default function AIChat() {
             </List.Item>
           )}
         />
+      </Modal>
+
+      <Modal
+        open={devicePickOpen}
+        title={t('ai.deviceScopeTitle')}
+        onCancel={() => setDevicePickOpen(false)}
+        destroyOnClose
+        okText={t('btn.generateCases')}
+        okButtonProps={{ disabled: devicePickIds.length === 0 }}
+        onOk={() => {
+          setDevicePickOpen(false)
+          void handleGenerateTestCases(devicePickText, devicePickDbcId, {
+            deviceIds: devicePickIds,
+            skipUserEcho: true,
+          })
+        }}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={t('ai.deviceScopeHint')}
+        />
+        <div style={{ marginBottom: 8 }}>
+          <Button
+            size="small"
+            type="link"
+            onClick={() => setDevicePickIds(devicePickCandidates.map((d: any) => d.id))}
+          >
+            {t('ai.deviceScopeAll')}
+          </Button>
+        </div>
+        <Checkbox.Group
+          value={devicePickIds}
+          onChange={(vals) => setDevicePickIds(vals as string[])}
+          style={{ display: 'block' }}
+        >
+          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+            {devicePickCandidates.map((d: any) => (
+              <Checkbox key={d.id} value={d.id}>
+                <Space size={6} wrap>
+                  <Text strong>{d.name}</Text>
+                  {d.protocol && <Tag>{d.protocol}</Tag>}
+                  {d.status && <Text type="secondary" style={{ fontSize: 12 }}>{d.status}</Text>}
+                </Space>
+              </Checkbox>
+            ))}
+          </Space>
+        </Checkbox.Group>
       </Modal>
     </div>
   )

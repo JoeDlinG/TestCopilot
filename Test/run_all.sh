@@ -64,6 +64,7 @@ SUITE=(
   test_issue34_generic_can
   test_static_runtime
   test_dbc_import_and_parse
+  test_device_scope_generation
   test_dbc_ai_skill
   test_ai_parsers
   test_dbc_ui_contract
