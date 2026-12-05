@@ -74,6 +74,7 @@ SUITE=(
   test_dc_power_api_chain
   test_ai_stream_contract
   test_responsive_layout
+  test_session_guard
 )
 
 # Hardware-only suites are skipped (not failed) when no MG100 is attached —

@@ -8,7 +8,7 @@
 Unicode true
 
 !define APP_NAME "AITestLab"
-!define APP_VERSION "2.3.17"
+!define APP_VERSION "2.3.18"
 !define APP_PUBLISHER "AITestLab"
 !define APP_EXE "AITestLab.exe"
 
@@ -22,8 +22,8 @@ SetCompressor /SOLID lzma
 ; ---- Interface ----
 !include "MUI2.nsh"
 !define MUI_ABORTWARNING
-!define MUI_ICON "static\aitestlab.ico"
-!define MUI_UNICON "static\aitestlab.ico"
+!define MUI_ICON "assets\app.ico"
+!define MUI_UNICON "assets\app.ico"
 
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -57,11 +57,13 @@ Section "Install"
   File /r "drivers\*.*"
   SetOutPath "$INSTDIR"
 
-  ; Start Menu + Desktop shortcuts
+  ; Start Menu + Desktop shortcuts. The icon argument is explicit on purpose:
+  ; a shortcut created before the rebrand keeps its cached old icon for as long
+  ; as the shell does not refresh, and the installer has to overwrite it.
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\卸载 ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 

@@ -294,6 +294,9 @@ export const dashboardAPI = {
 // System control APIs
 export const systemAPI = {
   restart: () => api.post('/system/restart'),
+  // Closing/exit handshake: the backend exits when the last page goes away
+  // (see backend/app/core/session_guard.py).
+  shutdown: () => api.post('/system/shutdown'),
 }
 
 // Plugin APIs

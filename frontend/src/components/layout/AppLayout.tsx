@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Outlet, useNavigate, useLocation } from 'react-router-dom'
 import {
   Layout, Menu, Button, theme, message, Select, Tooltip, Dropdown, Space, Badge,
-  notification,
+  notification, Popconfirm,
 } from 'antd'
 import {
   DashboardOutlined,
@@ -23,6 +23,7 @@ import {
   FullscreenExitOutlined,
   BulbOutlined,
   BulbFilled,
+  PoweroffOutlined,
   // Issue #20: a beaker reads as "chemistry lab"; test cases are about
   // expected vs actual, so the navigation icon is DiffOutlined.
   DiffOutlined,
@@ -43,6 +44,7 @@ import FeedbackModal from '../feedback/FeedbackModal'
 import ErrorBoundary from '../feedback/ErrorBoundary'
 import { installCrashReporter } from '../feedback/crashReporter'
 import { updateAPI } from '../../services/api'
+import { useUiSession } from '../../hooks/useUiSession'
 
 const { Header, Sider, Content } = Layout
 
@@ -106,6 +108,9 @@ export default function AppLayout() {
     return () => { cancelled = true; clearInterval(id) }
   }, [])
 
+  // Backend lifetime follows this window (see hooks/useUiSession.ts).
+  useUiSession()
+
   const handleRestart = async () => {
     setRestarting(true)
     try {
@@ -116,6 +121,19 @@ export default function AppLayout() {
       setRestarting(false)
       message.error(t('app.restartFailed'))
     }
+  }
+
+  const handleExit = async () => {
+    try {
+      await systemAPI.shutdown()
+    } catch {
+      // The server may already be gone — that is the goal, not a failure.
+    }
+    message.success({ content: t('app.exited'), key: 'exit', duration: 6 })
+    // The backend answered and is exiting; close the app window if the browser
+    // allows it (a --app window opened by Chrome usually does), otherwise tell
+    // the user it is safe to close.
+    setTimeout(() => { try { window.close() } catch { /* ignore */ } }, 600)
   }
 
   // Unpinned dock auto-collapses when the user moves to another page —
@@ -403,6 +421,19 @@ export default function AppLayout() {
             <Button icon={<ReloadOutlined />} loading={restarting} onClick={handleRestart} size="small">
               {t('app.restart')}
             </Button>
+            {/* Closing the window already stops the backend; this is the
+                explicit path for users who want to be sure it is gone. */}
+            <Popconfirm
+              title={t('app.exitConfirm')}
+              okText={t('app.exit')}
+              cancelText={t('common.cancel')}
+              okButtonProps={{ danger: true }}
+              onConfirm={handleExit}
+            >
+              <Button icon={<PoweroffOutlined />} size="small" danger>
+                {t('app.exit')}
+              </Button>
+            </Popconfirm>
           </Space>
         </Header>
 

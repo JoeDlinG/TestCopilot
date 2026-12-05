@@ -95,6 +95,9 @@ export const messages: Record<Locale, Record<string, string>> = {
     'app.restart': '重启软件',
     'app.restarting': '正在重启软件，刷新界面…',
     'app.restartFailed': '重启失败，请手动重启服务',
+    'app.exit': '退出软件',
+    'app.exitConfirm': '退出将关闭后台服务，需要重新启动程序。确定退出？',
+    'app.exited': '后台服务已退出，请关闭当前窗口',
 
     // ---- devices ----
     'device.title': '设备管理',
@@ -372,6 +375,9 @@ export const messages: Record<Locale, Record<string, string>> = {
     'app.restart': 'Restart',
     'app.restarting': 'Restarting, refreshing the page…',
     'app.restartFailed': 'Restart failed — please restart the service manually',
+    'app.exit': 'Exit',
+    'app.exitConfirm': 'Exiting stops the background service; you will need to start the app again. Exit now?',
+    'app.exited': 'The background service has stopped — you can close this window',
 
     // ---- devices ----
     'device.title': 'Devices',

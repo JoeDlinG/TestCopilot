@@ -236,6 +236,35 @@ def _open_browser_now(port: int) -> None:
     print(f"[boot] could not start a browser; please open http://127.0.0.1:{port}/")
 
 
+def _minimize_console() -> None:
+    """Send the background console window to the taskbar (packaged Windows only).
+
+    The packaged build is a console app that serves the UI; leaving a black
+    window in the foreground makes it look like the app failed to start. It is
+    minimised (not hidden) so field engineers can still open the boot log, and
+    it disappears on its own once the UI window is closed — see
+    ``app/core/session_guard.py``.
+    """
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        hwnd = kernel32.GetConsoleWindow()
+        if not hwnd:
+            return
+        # SetConsoleTitleW lives in kernel32, ShowWindow in user32 — getting
+        # that wrong only shows up in the packaged build ('function not found').
+        kernel32.SetConsoleTitleW("AITestLab 后台服务 · 关闭界面窗口即自动退出")
+        # SW_MINIMIZE = 6 — taskbar button stays reachable, no focus steal.
+        user32.ShowWindow(hwnd, 6)
+        print("[boot] background console minimised to the taskbar")
+    except Exception as exc:  # pragma: no cover - cosmetic only
+        print(f"[boot] could not minimise the console window: {exc}")
+
+
 def main() -> None:
     # Detached restart helper: kill anything on the port, then relaunch.
     if "--restart-helper" in sys.argv:
@@ -264,15 +293,36 @@ def main() -> None:
         # inside a PyInstaller bundle) and disable reload.
         from app.main import app
 
+        # The UI window owns this process's lifetime. Arm the guard only when a
+        # window is actually opened: packaging smoke tests run with
+        # AITESTLAB_NO_BROWSER=1 and must keep the server up. Dev runs are left
+        # alone too — uvicorn --reload owns a supervisor process that the guard
+        # would orphan.
+        if (os.environ.get("AITESTLAB_NO_BROWSER") != "1"
+                and "AITESTLAB_UI_SESSION" not in os.environ):
+            os.environ["AITESTLAB_UI_SESSION"] = "1"
+
+        _minimize_console()
+
         # Convenience: open the browser once the server is up.
         _open_browser_later(port=port)
 
         uvicorn.run(app, host="0.0.0.0", port=port, reload=False, log_level="info")
     else:
         # Dev: import string enables reload; CWD is already backend/.
-        uvicorn.run(
-            "app.main:app", host="0.0.0.0", port=port, reload=True, log_level="info"
-        )
+        #
+        # ``AITESTLAB_NO_RELOAD=1`` disables the reloader. That matters for the
+        # UI-session guard: uvicorn's reloader keeps a supervisor process that
+        # would restart the child the moment the guard exits it, so "close the
+        # window" could never be tested in a source tree run.
+        if os.environ.get("AITESTLAB_NO_RELOAD") == "1":
+            from app.main import app
+
+            uvicorn.run(app, host="0.0.0.0", port=port, reload=False, log_level="info")
+        else:
+            uvicorn.run(
+                "app.main:app", host="0.0.0.0", port=port, reload=True, log_level="info"
+            )
 
 
 def _open_browser_later(port: int = 8000, timeout: float = 60.0) -> None:

@@ -226,6 +226,17 @@ async def lifespan(app: FastAPI):
                 {"step": "feedback centre", "error": detail.strip().splitlines()[-1]})
         _mark("feedback centre ready")
 
+        # The desktop build must not outlive its window. Armed only when
+        # run.py opened a UI window (AITESTLAB_UI_SESSION=1), so TestClient
+        # runs, headless E2E and helper processes are never affected.
+        try:
+            from app.core.session_guard import enabled_from_env, session_guard
+
+            session_guard.configure(enabled_from_env())
+            session_guard.start()
+        except Exception:
+            logger.warning("UI session guard not armed:\n%s", traceback.format_exc())
+
     # Final safety net: no startup step — including an unforeseen one — may
     # prevent the ASGI app from yielding. A broken boot must still serve the
     # UI so the user can open their project; the failure is logged in full and
@@ -732,3 +743,71 @@ async def restart_system():
 
     asyncio.create_task(_terminate())
     return {"code": 0, "message": "restarting", "data": None}
+
+
+# ---------------------------------------------------------------------------
+# UI session lifetime (app/core/session_guard.py).
+#
+# The packaged app is a browser window in front of a background server: closing
+# the window used to leave the server (and an occupied port) behind. The SPA
+# reports attach / heartbeat / detach; the guard turns "no window left" into a
+# process exit. Only armed when run.py actually opened a UI window.
+# ---------------------------------------------------------------------------
+async def _session_payload(request: Request) -> dict:
+    """Lenient body reader: navigator.sendBeacon may send text/plain."""
+    import json as _json
+
+    raw = b""
+    try:
+        raw = await request.body()
+    except Exception:
+        pass
+    if raw:
+        try:
+            data = _json.loads(raw.decode("utf-8", "replace"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    # sendBeacon fallback / manual curl: accept query parameters.
+    return {"sid": request.query_params.get("sid", ""),
+            "hidden": request.query_params.get("hidden", "") in ("1", "true")}
+
+
+@app.post("/api/system/ui-attach")
+async def ui_attach(request: Request):
+    from app.core.session_guard import session_guard
+
+    data = await _session_payload(request)
+    session_guard.attach(str(data.get("sid") or ""),
+                         hidden=bool(data.get("hidden")))
+    return {"code": 0, "message": "attached", "data": {"armed": session_guard.enabled}}
+
+
+@app.post("/api/system/ui-heartbeat")
+async def ui_heartbeat(request: Request):
+    from app.core.session_guard import session_guard
+
+    data = await _session_payload(request)
+    session_guard.heartbeat(str(data.get("sid") or ""),
+                            hidden=bool(data.get("hidden")))
+    return {"code": 0, "message": "ok", "data": None}
+
+
+@app.post("/api/system/ui-detach")
+async def ui_detach(request: Request):
+    from app.core.session_guard import session_guard
+
+    data = await _session_payload(request)
+    session_guard.detach(str(data.get("sid") or ""))
+    return {"code": 0, "message": "detached", "data": None}
+
+
+@app.post("/api/system/shutdown")
+async def shutdown_system():
+    """Explicit "退出软件": stop the server, the window is on its own."""
+    from app.core.session_guard import session_guard
+
+    logger.info("Shutdown requested from the UI")
+    session_guard.shutdown("exit requested from the UI")
+    return {"code": 0, "message": "shutting down", "data": None}
