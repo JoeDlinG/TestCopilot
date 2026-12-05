@@ -151,6 +151,25 @@ async def search_file(file_id: str, q: str = "", db: AsyncSession = Depends(get_
     return await dbc_service.search(db, file_id, q)
 
 
+@router.get("/resolve")
+async def resolve(
+    q: str = "",
+    file_id: Optional[str] = None,
+    limit: int = 20,
+    db: AsyncSession = Depends(get_db),
+):
+    """Locate messages / signals by name or CAN id across imported DBC files.
+
+    Powers the AI assistant's "CAN DBC 解析" skill (issue #35): the answer must
+    be traceable to a file, and anything that could mean more than one message
+    comes back as ``ambiguous`` with every candidate listed — never guessed.
+    """
+    if limit < 1 or limit > 200:
+        raise HTTPException(status_code=400, detail="limit 必须在 1..200 之间")
+    terms = [t for t in re.split(r"[\s,，;；]+", (q or "").strip()) if t]
+    return await dbc_service.resolve(db, terms, file_id=file_id, limit=limit)
+
+
 @router.get("/messages/{message_id}")
 async def get_message(message_id: str, db: AsyncSession = Depends(get_db)):
     data = await dbc_service.get_message(db, message_id)

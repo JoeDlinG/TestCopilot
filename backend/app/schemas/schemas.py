@@ -180,6 +180,9 @@ class TestCaseGenerateRequest(BaseModel):
     available_devices: List[Dict[str, Any]] = Field(default_factory=list)
     # Plugin skills to use for generation (protocol names).
     skill_protocols: List[str] = Field(default_factory=list)
+    # DBC message the user picked to disambiguate a name (issue #35). When set,
+    # generation uses exactly that message instead of re-resolving the text.
+    dbc_message_id: Optional[str] = None
 
 
 class TestCaseGenerateResponse(BaseModel):

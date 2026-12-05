@@ -421,7 +421,11 @@ export const dbcAPI = {
   },
   listFiles: () => api.get('/dbc/files'),
   getFile: (id: string) => api.get(`/dbc/files/${id}`),
+  deleteFile: (id: string) => api.delete(`/dbc/files/${id}`),
   searchFile: (id: string, q: string) => api.get(`/dbc/files/${id}/search`, { params: { q } }),
+  // Cross-file lookup used by the AI assistant's DBC skill (issue #35).
+  resolve: (q: string, fileId?: string) =>
+    api.get('/dbc/resolve', { params: { q, ...(fileId ? { file_id: fileId } : {}) } }),
   getMessage: (id: string) => api.get(`/dbc/messages/${id}`),
   getSignal: (id: string) => api.get(`/dbc/signals/${id}`),
   signalParserSpec: (signalId: string) => api.post(`/dbc/signals/${signalId}/parser-spec`),

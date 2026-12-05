@@ -11,14 +11,15 @@ import {
   ClearOutlined, ApiOutlined, ImportOutlined, CheckCircleOutlined,
   EyeOutlined, BulbOutlined, SaveOutlined, DeleteOutlined,
   FileMarkdownOutlined, EditOutlined, PaperClipOutlined, FileOutlined,
-  ReloadOutlined,
+  ReloadOutlined, DatabaseOutlined,
 } from '@ant-design/icons'
-import { aiAPI, testCaseAPI, pluginAPI, deviceAPI, memoryAPI } from '../services/api'
-import { extractData, extractItems, handleApiError, _errorMessage } from '../services/apiHelper'
+import { aiAPI, testCaseAPI, pluginAPI, deviceAPI, memoryAPI, dbcAPI } from '../services/api'
+import { extractData, extractItems, extractItemsCompat, unwrapPayload, handleApiError, _errorMessage } from '../services/apiHelper'
 import { useChatStore } from '../stores/chatStore'
 import TestCasePreviewModal from '../components/ai/TestCasePreviewModal'
 import SessionList from '../components/ai/SessionList'
 import MessageBubble from '../components/ai/MessageBubble'
+import DbcViewer, { DBC_CHANGED_EVENT } from '../components/dbc/DbcViewer'
 import type { AIModel, TestCase } from '../types'
 import { useI18n } from '../i18n'
 
@@ -27,8 +28,13 @@ const { TextArea } = Input
 
 // Virtual built-in "skills" that are always available (not from plugins).
 // Checked by default so users immediately get test-case generation capability.
+const BUILTIN_TESTGEN = '__builtin_testgen'
+const BUILTIN_DBC = '__builtin_dbc'
+
 const BUILTIN_SKILLS = (tr: (k: string) => string) => [
-  { name: tr('card.caseGeneration'), protocol: '__builtin_testgen', default: true },
+  { name: tr('card.caseGeneration'), protocol: BUILTIN_TESTGEN, default: true },
+  // CAN DBC 解析 (issue #35): enabled automatically once a DBC is imported.
+  { name: tr('ai.dbcSkill'), protocol: BUILTIN_DBC, default: false },
 ]
 
 /** Height of the scrollable output area (the input stays visible below it). */
@@ -47,8 +53,13 @@ interface Attachment {
   mime: string
   /** base64 payload WITHOUT the `data:...;base64,` prefix */
   data: string
-  kind: 'image' | 'file'
+  kind: 'image' | 'file' | 'dbc'
+  /** Set for `.dbc` attachments: the imported DBC file record. */
+  dbcId?: string
+  dbcName?: string
 }
+
+const isDbcFile = (file: File) => /\.dbc$/i.test(file.name || '')
 
 const readFileAsBase64 = (file: File, t: (k: string) => string): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -113,6 +124,14 @@ export default function AIChat() {
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [dragging, setDragging] = useState(false)
 
+  // --- CAN DBC (issue #35) ---
+  const [dbcCount, setDbcCount] = useState(0)
+  const [dbcInfo, setDbcInfo] = useState<any | null>(null)
+  const [dbcRefusal, setDbcRefusal] = useState('')
+  const [dbcCandidates, setDbcCandidates] = useState<any[]>([])
+  const [dbcPickOpen, setDbcPickOpen] = useState(false)
+  const [dbcPendingText, setDbcPendingText] = useState('')
+
   // --- project memory ---
   const [memories, setMemories] = useState<any[]>([])
   const [memDraft, setMemDraft] = useState('')
@@ -140,6 +159,7 @@ export default function AIChat() {
     loadPluginSkills()
     loadDevices()
     loadMemories()
+    loadDbcLibrary()
     const store = useChatStore.getState()
     if (store.selectedSkills.length === 0) {
       store.setSelectedSkills(
@@ -189,12 +209,61 @@ export default function AIChat() {
     } catch { /* ignore */ }
   }
 
+  // --- CAN DBC library (issue #35) ---
+  const loadDbcLibrary = async () => {
+    try {
+      const res = await dbcAPI.listFiles()
+      const items = extractItemsCompat<any>(res)
+      setDbcCount(items.length)
+      // The DBC skill only makes sense once something is imported; turn it on
+      // automatically so "发送 DBC 中的消息 xxx" works without extra clicks.
+      if (items.length > 0) {
+        const cur = useChatStore.getState().selectedSkills
+        if (!cur.includes(BUILTIN_DBC)) setSelectedSkills([...cur, BUILTIN_DBC])
+      }
+    } catch { /* the DBC tab reports its own load errors */ }
+  }
+
+  /** Import a `.dbc` attachment into the persistent DBC library. */
+  const importDbcAttachment = async (file: File) => {
+    try {
+      const res = await dbcAPI.upload(file)
+      const payload = unwrapPayload<{
+        id?: string; name?: string; duplicate?: boolean; warning?: string
+      }>(res)
+      // A 200 with no file record is not a successful import.
+      if (!payload || !payload.id) throw new Error(t('dbc.importEmptyResult'))
+      if (payload.warning) message.warning(payload.warning)
+      message.success(payload.duplicate ? t('ai.dbcDuplicate') : t('ai.dbcImported'))
+      setAttachments((prev) => [...prev, {
+        uid: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: file.name,
+        size: file.size,
+        mime: 'application/x-dbc',
+        // The raw DBC text is not inlined: the assistant reads the imported
+        // definition through the DBC skill, which is what keeps it accurate.
+        data: '',
+        kind: 'dbc',
+        dbcId: payload.id,
+        dbcName: payload.name,
+      }])
+      window.dispatchEvent(new CustomEvent(DBC_CHANGED_EVENT, { detail: payload }))
+      void loadDbcLibrary()
+    } catch (err) {
+      handleApiError(err, t('ai.dbcImportFailed'))
+    }
+  }
+
   // --- Attachments ---
   const addFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList || [])
     for (const file of files) {
       if (file.size > MAX_ATTACHMENT_BYTES) {
         message.warning(`「${file.name}」${t('msg.over10mb')}`)
+        continue
+      }
+      if (isDbcFile(file)) {
+        await importDbcAttachment(file)
         continue
       }
       try {
@@ -322,7 +391,7 @@ export default function AIChat() {
         message: msg,
         session_id: sessionId || undefined,
         input_type: 'text',
-        skill_protocols: selectedSkills.filter((s) => !s.startsWith('__builtin_')),
+        skill_protocols: selectedSkills.filter((s) => s !== BUILTIN_TESTGEN),
         attachments: files,
       },
       {
@@ -354,7 +423,14 @@ export default function AIChat() {
     if ((!input.trim() && attachments.length === 0) || !activeModel) return
     if (streaming) return
     const files = attachmentPayload()
-    sendChatMessage(input.trim(), files)
+    // A `.dbc` attachment is already in the library; tell the model which file
+    // the user just dropped in so the DBC skill can resolve it by name.
+    const dbcHint = attachments
+      .filter((a) => a.kind === 'dbc')
+      .map((a) => t('ai.dbcAttachedHint', { name: a.name }))
+      .join(' ')
+    const text = [input.trim(), dbcHint].filter(Boolean).join(' ')
+    sendChatMessage(text, files)
     setInput('')
     setAttachments([])
   }
@@ -377,20 +453,44 @@ export default function AIChat() {
   }
 
   // --- Generate test cases ---
-  const handleGenerateTestCases = async (textArg?: string) => {
+  const handleGenerateTestCases = async (textArg?: string, dbcMessageId?: string) => {
     const msg = (textArg ?? input).trim()
     if (!msg || !activeModel) return
     addMessage({ role: 'user', content: msg })
     setGenLoading(true)
+    setDbcRefusal('')
+    setDbcCandidates([])
     try {
       const res = await aiAPI.generateTestCases({
         requirements: msg,
         model_id: activeModel,
         input_type: 'text',
-        skill_protocols: selectedSkills.filter((s) => !s.startsWith('__builtin_')),
+        skill_protocols: selectedSkills.filter((s) => s !== BUILTIN_TESTGEN),
         available_devices: devicePayload(),
+        ...(dbcMessageId ? { dbc_message_id: dbcMessageId } : {}),
       })
       const data: any = res.data?.data || res.data
+      const dbc = data?.dbc
+      const refused = dbc && dbc.status && dbc.status !== 'skipped' && dbc.status !== 'ok'
+      if (refused) {
+        // Never show an empty "generated" result for a refused request: the
+        // backend refused before calling the model, so surface the reason and
+        // (when ambiguous) let the user pick the target message.
+        const text = data.raw_response || t('ai.dbcRefused')
+        setDbcInfo(dbc)
+        setDbcRefusal(text)
+        setDbcPendingText(msg)
+        const cands = Array.isArray(dbc.candidates) ? dbc.candidates : []
+        setDbcCandidates(cands)
+        // Only an ambiguous target needs a picker; an unknown message / illegal
+        // value already explains itself in the refusal text (which lists the
+        // available messages), and a modal there would just block the UI.
+        setDbcPickOpen(cands.length > 0 && dbc.status === 'ambiguous')
+        addMessage({ role: 'assistant', content: text })
+        message.warning(text.split('\n')[0])
+        return
+      }
+      setDbcInfo(dbc && dbc.status === 'ok' ? dbc : null)
       setTestCaseResult(data)
       setRefineLog([])
       if (data?.raw_response) {
@@ -418,7 +518,7 @@ export default function AIChat() {
         test_cases: cases,
         instruction,
         available_devices: devicePayload(),
-        skill_protocols: selectedSkills.filter((s) => !s.startsWith('__builtin_')),
+        skill_protocols: selectedSkills.filter((s) => s !== BUILTIN_TESTGEN),
         requirements: input || '',
       })
       const data: any = res.data?.data || res.data
@@ -499,6 +599,10 @@ export default function AIChat() {
     setRefineLog([])
     setPreviewCase(null)
     setAttachments([])
+    setDbcInfo(null)
+    setDbcRefusal('')
+    setDbcCandidates([])
+    setDbcPickOpen(false)
   }
 
   // --- Slash commands (Phase 4) ---
@@ -624,6 +728,10 @@ export default function AIChat() {
       <Tabs
         activeKey={activeTab}
         onChange={setActiveTab}
+        // The DBC tab made the strip wider; a smaller gutter keeps all five
+        // tabs inside a 900px window instead of pushing the last one behind
+        // the tab-strip scroll arrows (issue #36).
+        tabBarGutter={12}
         items={[
           {
             key: 'chat',
@@ -721,6 +829,26 @@ export default function AIChat() {
                         }]} />
                       )}
 
+                      {dbcInfo?.message && (
+                        <Alert
+                          type="info"
+                          showIcon
+                          style={{ marginBottom: 12 }}
+                          message={t('ai.dbcSource')}
+                          description={
+                            <Space size={[4, 4]} wrap>
+                              <Tag>{t('ai.dbcSourceFile')}: {dbcInfo.message.file_name}</Tag>
+                              <Tag>{t('dbc.message')}: {dbcInfo.message.name}</Tag>
+                              <Tag>
+                                {t('dbc.canId')}: 0x
+                                {Number(dbcInfo.message.can_id ?? 0).toString(16).toUpperCase()}
+                              </Tag>
+                              <Tag>{t('dbc.dlc')}: {dbcInfo.message.dlc}</Tag>
+                            </Space>
+                          }
+                        />
+                      )}
+
                       {caseCount > 0 ? (
                         <List
                           dataSource={testCaseResult.parsed.test_cases}
@@ -728,6 +856,15 @@ export default function AIChat() {
                             <List.Item
                               actions={[
                                 <Tag color="default" key="steps">{tc.steps?.length || 0} {t('col.steps')}</Tag>,
+                                ...(tc.dbc_warnings?.length
+                                  ? [
+                                    <Tooltip title={tc.dbc_warnings.join('; ')} key="dbcwarn">
+                                      <Tag color="warning">
+                                        {t('ai.dbcWarnings')} ({tc.dbc_warnings.length})
+                                      </Tag>
+                                    </Tooltip>,
+                                  ]
+                                  : []),
                                 <Tooltip title={t('btn.previewCase')} key="preview">
                                   <Button type="link" size="small" icon={<EyeOutlined />}
                                     onClick={() => setPreviewCase(tc)}>{t('btn.preview')}</Button>
@@ -854,6 +991,27 @@ export default function AIChat() {
               </Card>
             ),
           },
+          {
+            // CAN DBC browser inside the assistant (issue #35, FR2).
+            key: 'dbc',
+            label: (
+              <span>
+                <DatabaseOutlined /> {t('tab.dbc')}
+              </span>
+            ),
+            children: (
+              <Card>
+                <div style={OUTPUT_STYLE}>
+                  {dbcCount > 0 && (
+                    <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
+                      {t('ai.dbcImportedCount', { count: dbcCount })}
+                    </Text>
+                  )}
+                  <DbcViewer compact />
+                </div>
+              </Card>
+            ),
+          },
         ]}
       />
 
@@ -868,6 +1026,27 @@ export default function AIChat() {
           if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files)
         }}
       >
+        {dbcRefusal && (
+          <Alert
+            type="warning"
+            showIcon
+            closable
+            onClose={() => setDbcRefusal('')}
+            style={{ marginBottom: 10 }}
+            message={t('ai.dbcRefused')}
+            description={(
+              <pre style={{ whiteSpace: 'pre-wrap', margin: 0, fontSize: 12, fontFamily: 'inherit' }}>
+                {dbcRefusal}
+              </pre>
+            )}
+            action={dbcCandidates.length > 0 ? (
+              <Button size="small" onClick={() => setDbcPickOpen(true)}>
+                {t('ai.dbcPickCandidate')}
+              </Button>
+            ) : undefined}
+          />
+        )}
+
         {attachments.length > 0 && (
           <div style={{ marginBottom: 10 }}>
             <Space size={[8, 8]} wrap>
@@ -887,12 +1066,17 @@ export default function AIChat() {
                       width={28} height={28}
                       style={{ objectFit: 'cover', borderRadius: 4 }}
                     />
+                  ) : a.kind === 'dbc' ? (
+                    <DatabaseOutlined style={{ color: 'var(--app-accent)' }} />
                   ) : (
                     <FileOutlined style={{ color: 'var(--app-fg-subtle)' }} />
                   )}
                   <span style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {a.name}
                   </span>
+                  {a.kind === 'dbc' && (
+                    <Tag color="blue" style={{ marginInlineEnd: 0 }}>{t('ai.dbcAttached')}</Tag>
+                  )}
                   <Text type="secondary" style={{ fontSize: 11 }}>
                     {(a.size / 1024).toFixed(0)}KB
                   </Text>
@@ -986,7 +1170,7 @@ export default function AIChat() {
               beforeUpload={(file) => { addFiles([file as any]); return false }}
               showUploadList={false}
               multiple
-              accept="image/*,.txt,.md,.csv,.log,.json,.py,.yaml,.yml,.xml"
+              accept="image/*,.txt,.md,.csv,.log,.json,.py,.yaml,.yml,.xml,.dbc,.DBC"
             >
               <Tooltip title={t('btn.attachFull')}>
                 <Button icon={<PaperClipOutlined />} disabled={!activeModel}>
@@ -1042,6 +1226,56 @@ export default function AIChat() {
         onImport={handleSaveOne}
         importing={!!previewCase && importingIds.has(previewCase.name)}
       />
+
+      {/* Ambiguous DBC target: let the user pick, then regenerate (issue #35). */}
+      <Modal
+        open={dbcPickOpen}
+        title={t('ai.dbcPickCandidate')}
+        onCancel={() => setDbcPickOpen(false)}
+        footer={null}
+        destroyOnClose
+      >
+        <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={t('ai.dbcAmbiguousHint')} />
+        <List
+          size="small"
+          dataSource={dbcCandidates}
+          renderItem={(c: any) => (
+            <List.Item
+              actions={[
+                <Button
+                  key="pick"
+                  type="link"
+                  size="small"
+                  onClick={() => {
+                    setDbcPickOpen(false)
+                    void handleGenerateTestCases(dbcPendingText, c.message_id)
+                  }}
+                >
+                  {t('ai.dbcRerun')}
+                </Button>,
+              ]}
+            >
+              <List.Item.Meta
+                title={
+                  <Space size={4} wrap>
+                    <Text strong>{c.name}</Text>
+                    <Text code>0x{Number(c.can_id ?? 0).toString(16).toUpperCase()}</Text>
+                    <Tag color={c.is_extended ? 'purple' : 'default'}>
+                      {c.is_extended ? t('dbc.frameExt') : t('dbc.frameStd')}
+                    </Tag>
+                  </Space>
+                }
+                description={
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {t('dbc.dlc')}: {c.dlc} · {t('dbc.signalCount')}: {c.signal_count} ·{' '}
+                    {t('ai.dbcSourceFile')}: {c.file_name}
+                  </Text>
+                }
+              />
+            </List.Item>
+          )}
+        />
+      </Modal>
     </div>
   )
 }

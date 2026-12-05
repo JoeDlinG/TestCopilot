@@ -187,7 +187,10 @@ def api_chain_checks() -> None:
 
 def frontend_contract_checks() -> None:
     helper = text(os.path.join(FRONTEND, "services", "apiHelper.ts"))
-    page = text(os.path.join(FRONTEND, "pages", "Dbc.tsx"))
+    # The browsing logic moved into the shared viewer (issue #35) so the DBC
+    # page and the AI assistant tab cannot drift apart; the page only delegates.
+    page = text(os.path.join(FRONTEND, "components", "dbc", "DbcViewer.tsx"))
+    page_shell = text(os.path.join(FRONTEND, "pages", "Dbc.tsx"))
     picker = text(os.path.join(FRONTEND, "components", "DbcSignalPicker.tsx"))
     messages = text(os.path.join(FRONTEND, "i18n", "messages.ts"))
 
@@ -199,19 +202,24 @@ def frontend_contract_checks() -> None:
     check("compat helper rejects non-zero envelope codes",
           "if (body.code !== 0)" in helper)
 
-    for name, src in (("Dbc.tsx", page), ("DbcSignalPicker.tsx", picker)):
+    check("Dbc.tsx delegates to the shared DbcViewer",
+          "from '../components/dbc/DbcViewer'" in page_shell
+          and "<DbcViewer" in page_shell)
+
+    for name, src in (("DbcViewer.tsx", page), ("DbcSignalPicker.tsx", picker)):
         check(f"{name}: list uses extractItemsCompat", "extractItemsCompat" in src)
         check(f"{name}: no broken extractItems() left", "extractItems(" not in src)
         check(f"{name}: detail/spec use unwrapPayload", "unwrapPayload" in src)
 
-    check("Dbc.tsx validates import response id before showing success",
+    check("DbcViewer validates import response id before showing success",
           "if (!payload || !payload.id)" in page)
-    check("Dbc.tsx verifies the new row reached the refreshed list",
-          "fresh.some(f => f.id === payload.id)" in page)
-    check("Dbc.tsx distinguishes duplicate imports",
+    check("DbcViewer verifies the new row reached the refreshed list",
+          "fresh.some((f) => f.id === payload.id)" in page)
+    check("DbcViewer distinguishes duplicate imports",
           "payload.duplicate ? t('dbc.importDuplicate')" in page)
-    check("Dbc.tsx broadcasts the DBC change event",
-          "window.dispatchEvent(new CustomEvent('aitestlab:dbc-changed'" in page)
+    check("DbcViewer broadcasts the DBC change event",
+          "export const DBC_CHANGED_EVENT = 'aitestlab:dbc-changed'" in page
+          and "window.dispatchEvent(new CustomEvent(DBC_CHANGED_EVENT" in page)
     check("DbcSignalPicker listens for the DBC change event",
           "window.addEventListener('aitestlab:dbc-changed', refresh)" in picker)
     check("DbcSignalPicker still refreshes on open", "if (open)" in picker
@@ -222,6 +230,22 @@ def frontend_contract_checks() -> None:
     for key in ("dbc.importDuplicate", "dbc.importEmptyResult", "dbc.importNotListed"):
         check(f"i18n has {key} in zh + en", messages.count(f"'{key}'") == 2,
               str(messages.count(f"'{key}'")))
+
+    # The AI assistant must offer .dbc as a first-class attachment type and
+    # route it into the persistent library instead of inlining the raw text.
+    ai_chat = text(os.path.join(FRONTEND, "pages", "AIChat.tsx"))
+    check("AIChat accepts .dbc in the file picker", ".dbc" in ai_chat)
+    check("AIChat imports .dbc attachments into the library",
+          "importDbcAttachment" in ai_chat and "dbcAPI.upload(file)" in ai_chat)
+    check("AIChat offers the built-in DBC skill",
+          "BUILTIN_DBC = '__builtin_dbc'" in ai_chat
+          and "tr('ai.dbcSkill')" in ai_chat)
+    check("AIChat has a DBC tab rendering the shared viewer",
+          "key: 'dbc'" in ai_chat and "<DbcViewer compact />" in ai_chat)
+    check("AIChat never reports success for an import without a file id",
+          "if (!payload || !payload.id)" in ai_chat)
+    check("AIChat surfaces a refusal instead of an empty result",
+          "const refused = dbc && dbc.status" in ai_chat)
 
 
 def launcher_checks() -> None:

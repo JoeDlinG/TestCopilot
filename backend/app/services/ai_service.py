@@ -101,11 +101,17 @@ def _build_skill_context(
     text are auto-attached as well (so "用 Mini Gateway 100 生成测试用例"
     works without manual import).
     """
-    protocols: List[str] = list(skill_protocols or [])
+    from app.services.dbc_ai import BUILTIN_DBC_SKILL
+
+    # Built-in virtual skills have no plugin behind them; the DBC one is
+    # handled by ``dbc_ai`` instead of the plugin loader.
+    protocols: List[str] = [
+        p for p in (skill_protocols or []) if p and not str(p).startswith("__builtin_")
+    ]
     if auto_detect_text:
         try:
             for p in plugin_service.match_skills_for_text(auto_detect_text):
-                if p not in protocols:
+                if p not in protocols and p != BUILTIN_DBC_SKILL:
                     protocols.append(p)
         except Exception as e:
             logger.warning(f"Skill auto-detection failed: {e}")
@@ -131,6 +137,29 @@ def _build_skill_context(
         "生成测试用例或回答设备相关问题时，必须严格遵循以下设备的命令格式、"
         "协议约束与测试流程：\n\n" + "\n\n---\n\n".join(sections)
     )
+
+
+async def _build_dbc_context(
+    db: AsyncSession,
+    text: str,
+    skill_protocols: Optional[List[str]],
+    message_id: Optional[str] = None,
+) -> str:
+    """CAN DBC facts for the prompt (issue #35). Never raises.
+
+    The block is the only thing that lets the model talk about frames and
+    signals, so an empty result means "no DBC data" and the model is told not
+    to invent any.
+    """
+    try:
+        from app.services.dbc_ai import BUILTIN_DBC_SKILL, build_context
+
+        enabled = BUILTIN_DBC_SKILL in (skill_protocols or [])
+        info = await build_context(db, text, enabled=enabled, message_id=message_id)
+        return info.get("context") or ""
+    except Exception as exc:  # noqa: BLE001 - a DBC lookup must not break chat
+        logger.warning("DBC context unavailable: %s", exc)
+        return ""
 
 
 def _provider_with_min_tokens(model, min_tokens: int):
@@ -615,6 +644,14 @@ class AIService:
                 f"{system_prompt}\n\n{skill_context}" if system_prompt else skill_context
             )
 
+        # Built-in "CAN DBC 解析" skill (issue #35): real message / signal
+        # definitions, or an explicit "no DBC imported" notice.
+        dbc_context = await _build_dbc_context(db, message, skill_protocols)
+        if dbc_context:
+            system_prompt = (
+                f"{system_prompt}\n\n{dbc_context}" if system_prompt else dbc_context
+            )
+
         # A chat session must have an id so history can be grouped; if the
         # client didn't supply one (e.g. the very first message), generate it.
         # This also satisfies the NOT NULL constraint on chat_history.session_id.
@@ -740,6 +777,13 @@ class AIService:
         if skill_context:
             system_prompt = (
                 f"{system_prompt}\n\n{skill_context}" if system_prompt else skill_context
+            )
+
+        # Built-in "CAN DBC 解析" skill (issue #35) — same facts as `chat`.
+        dbc_context = await _build_dbc_context(db, message, skill_protocols)
+        if dbc_context:
+            system_prompt = (
+                f"{system_prompt}\n\n{dbc_context}" if system_prompt else dbc_context
             )
 
         if not session_id:
@@ -909,7 +953,35 @@ class AIService:
         requirements: str,
         available_devices: Optional[List[Dict[str, Any]]] = None,
         skill_protocols: Optional[List[str]] = None,
+        dbc_message_id: Optional[str] = None,
     ) -> dict:
+        # CAN DBC gate (issue #35). A request that names a message which does
+        # not exist, is ambiguous, or asks for an out-of-range signal value must
+        # be refused *before* the model is called — otherwise the model happily
+        # invents a frame definition. Only a resolved intent reaches the model.
+        dbc_intent: Dict[str, Any] = {"enabled": False, "status": "skipped"}
+        try:
+            from app.services.dbc_ai import (
+                BUILTIN_DBC_SKILL, resolve_generation_intent, refusal_text,
+            )
+
+            dbc_intent = await resolve_generation_intent(
+                db,
+                requirements,
+                enabled=BUILTIN_DBC_SKILL in (skill_protocols or []),
+                message_id=dbc_message_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - never block generation on DBC
+            logger.warning("DBC intent resolution failed: %s", exc)
+
+        if dbc_intent.get("status") not in ("skipped", "ok"):
+            return {
+                "raw_response": refusal_text(dbc_intent),
+                "parsed": {"test_cases": []},
+                "usage": None,
+                "dbc": _sanitize_json(dbc_intent),
+            }
+
         # Use active model if none specified
         if model_id:
             model = await self.get_model(db, model_id)
@@ -1008,6 +1080,10 @@ Output ONLY the JSON object. No markdown fences, no explanatory text. Preserve t
         if skill_context:
             system_prompt += f"\n\n{skill_context}"
 
+        # The resolved DBC definition + the user's signal values (issue #35).
+        if dbc_intent.get("context"):
+            system_prompt += f"\n\n{dbc_intent['context']}"
+
         # Attach real bus signals (e.g. imported DBC signals) so the AI can
         # emit `parsers` from actual data instead of inventing bit offsets.
         # The bus adapter registry decides which sources contribute; adding a
@@ -1067,10 +1143,22 @@ Output ONLY the JSON object. No markdown fences, no explanatory text. Preserve t
         except Exception as exc:
             logger.info("parser review pass skipped: %s", exc)
 
+        # Stamp each case with the DBC file + message it came from and flag any
+        # parser that contradicts the stored definition (issue #35).
+        if dbc_intent.get("status") == "ok":
+            try:
+                from app.services.dbc_ai import annotate_cases
+                parsed = annotate_cases(parsed, dbc_intent)
+            except Exception as exc:
+                logger.info("DBC annotation skipped: %s", exc)
+
         return {
             "raw_response": response_text,
             "parsed": _sanitize_json(parsed),
             "usage": _sanitize_json(result.get("usage")),
+            "dbc": _sanitize_json({
+                k: v for k, v in dbc_intent.items() if k != "context"
+            }),
         }
 
     async def natural_language_query(
