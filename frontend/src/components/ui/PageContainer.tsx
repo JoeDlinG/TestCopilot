@@ -19,7 +19,10 @@ export default function PageContainer({ title, subtitle, extra, children }: Prop
           display: 'flex',
           alignItems: 'flex-start',
           justifyContent: 'space-between',
-          gap: 16,
+          // Wrap instead of pushing the action buttons past the right edge on a
+          // narrow / resized window (issue #36).
+          flexWrap: 'wrap',
+          gap: '8px 16px',
           marginBottom: 16,
         }}
       >

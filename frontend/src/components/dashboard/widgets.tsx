@@ -109,7 +109,7 @@ export function ParsedValueWidget({ widget, snapshot, big }: WidgetProps) {
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', justifyContent: 'space-between' }}>
         <Text type="secondary" style={{ fontSize: big ? 18 : 13 }}>{field}</Text>
         <StatusTag status={latest.status} big={big} />
       </div>
@@ -405,7 +405,7 @@ export function JudgeSummaryWidget({ widget, snapshot, big }: WidgetProps) {
         dataSource={fieldRows}
         columns={columns}
         pagination={false}
-        scroll={{ y: big ? 200 : 150 }}
+        scroll={{ x: 'max-content', y: big ? 200 : 150 }}
         style={{ fontSize: big ? 16 : 13 }}
       />
 
@@ -570,6 +570,7 @@ export function CommLogWidget({ widget, big, logs, logsLoading }: WidgetProps) {
         dataSource={rows}
         pagination={false}
         rowKey="id"
+        scroll={{ x: 'max-content' }}
         columns={[
           {
             title: '方向', dataIndex: 'direction', width: big ? 110 : 80,

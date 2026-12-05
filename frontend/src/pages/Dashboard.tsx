@@ -154,7 +154,7 @@ export default function Dashboard() {
           height: '100%',
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: 'space-between',
+          justifyContent: 'space-between', flexWrap: 'wrap', gap: 8,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, opacity: 0.8, fontSize: 17 }}>

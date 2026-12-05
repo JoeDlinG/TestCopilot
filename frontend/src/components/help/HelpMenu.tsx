@@ -227,6 +227,7 @@ export default function HelpMenu({ onStartTour, onOpenUpdate, onOpenFeedback }: 
               pagination={false}
               rowKey="keys"
               showHeader={false}
+              scroll={{ x: 'max-content' }}
               dataSource={SHORTCUTS.filter((s) => s.group === group)}
               columns={[
                 { dataIndex: 'keys', width: 190, render: (v: string) => <Tag>{v}</Tag> },
@@ -267,6 +268,7 @@ function AboutModal({ open, onClose }: { open: boolean; onClose: () => void }) {
         pagination={false}
         showHeader={false}
         rowKey="k"
+        scroll={{ x: 'max-content' }}
         // The base product is free to use but NOT open source, so no source
         // repository is advertised here (and never in the shipped UI).
         dataSource={[

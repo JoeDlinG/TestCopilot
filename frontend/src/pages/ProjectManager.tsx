@@ -693,7 +693,7 @@ export default function ProjectManager() {
 
   return (
     <div className="page-container">
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>{t('project.title')}</Title>
         <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
           {t('common.refresh')}

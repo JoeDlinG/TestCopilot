@@ -164,7 +164,7 @@ export default function Reports() {
 
   return (
     <div className="page-container">
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>{t('page.reports')}</Title>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={loadData}>{t('common.refresh')}</Button>

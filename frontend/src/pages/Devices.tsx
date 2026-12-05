@@ -406,7 +406,7 @@ export default function Devices() {
 
   return (
     <div className="page-container">
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>{t('device.title')}</Title>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={loadDevices}>
@@ -579,24 +579,25 @@ export default function Devices() {
             dataSource={discoveredDevices}
             rowKey={(record, index) => record.serial_port || record.visa_address || `usb-${record.vid}-${record.pid}` || String(index)}
             pagination={false}
+            scroll={{ x: 940 }}
             columns={[
-              { title: t('col.deviceName'), dataIndex: 'name', key: 'name', ellipsis: true },
+              { title: t('col.deviceName'), dataIndex: 'name', key: 'name', width: 200, ellipsis: true },
               { title: 'VID', dataIndex: 'vid', key: 'vid', width: 80,
                 render: (v: string) => v ? <Tag>{v}</Tag> : '-' },
               { title: 'PID', dataIndex: 'pid', key: 'pid', width: 80,
                 render: (v: string) => v ? <Tag>{v}</Tag> : '-' },
-              { title: t('col.portAddress'), dataIndex: 'serial_port', key: 'serial_port',
+              { title: t('col.portAddress'), dataIndex: 'serial_port', key: 'serial_port', width: 200,
                 render: (v: string, r: any) => v || r.visa_address || '(raw USB)' },
-              { title: t('col.protocol'), dataIndex: 'protocol', key: 'protocol',
+              { title: t('col.protocol'), dataIndex: 'protocol', key: 'protocol', width: 120,
                 render: (v: string) => <Tag color="blue">{v?.toUpperCase()}</Tag> },
-              { title: t('col.driverStatus'), dataIndex: 'has_kernel_driver', key: 'driver',
+              { title: t('col.driverStatus'), dataIndex: 'has_kernel_driver', key: 'driver', width: 140,
                 render: (v: boolean | undefined, r: any) => {
                   if (r.serial_port) return <Tag color="green">{t('label.loaded')}</Tag>
                   if (v === false) return <Tag color="orange">{t('label.needsPyusb')}</Tag>
                   return <Tag>{t('label.unknown')}</Tag>
                 }},
               {
-                title: t('col.actions'), key: 'actions',
+                title: t('col.actions'), key: 'actions', width: 120,
                 render: (_: any, record: any) => (
                   <Button size="small" type="primary" onClick={() => handleQuickAdd(record)}>{t('device.quickAdd')}</Button>
                 ),

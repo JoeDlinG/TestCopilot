@@ -536,7 +536,7 @@ export default function ExecutionPlanner() {
   return (
     <div style={{ padding: 4 }}>
       {/* Top toolbar: new / undo */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10, gap: 8 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 10, gap: 8 }}>
         <Space>
           <Button icon={<FileAddOutlined />} onClick={newPlan}>{t('btn.newPlan')}</Button>
           <Tooltip title={t('tip.undo')}>
@@ -592,7 +592,7 @@ export default function ExecutionPlanner() {
                     }}
                     onClick={() => openPlan(p.id)}
                   >
-                    <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                    <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
                       <Space size={4}>
                         <Button size="small" type="link" style={{ padding: 0 }}
                           onClick={(e) => { e.stopPropagation(); openPlan(p.id) }}>

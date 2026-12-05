@@ -449,6 +449,7 @@ export default function ResultParserConfig({
             size="small"
             rowKey={(r: any, i?: number) => `${r.name}-${i}`}
             pagination={false}
+            scroll={{ x: 'max-content' }}
             dataSource={preview}
             columns={[
               { title: '名称', dataIndex: 'name', width: 130 },

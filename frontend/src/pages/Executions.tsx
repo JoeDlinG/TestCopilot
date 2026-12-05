@@ -1148,7 +1148,7 @@ export default function Executions() {
                     >
                       <div style={{
                         padding: '6px 10px', borderBottom: '1px solid var(--app-border)',
-                        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                        display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center',
                       }}>
                         <Space size={6}>
                           <ApiOutlined style={{ color: 'var(--app-accent)' }} />

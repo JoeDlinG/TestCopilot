@@ -564,7 +564,7 @@ export default function TestCases() {
           }
         />
       )}
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>{t('col.testCase')}</Title>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={loadTestCases}>{t('common.refresh')}</Button>

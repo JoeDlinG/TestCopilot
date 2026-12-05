@@ -71,9 +71,9 @@ export default function MessageBubble({ message, isStreaming, isLast, onRegenera
           : <UserOutlined style={{ color: 'var(--app-pass)', fontSize: 20 }} />}
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', justifyContent: 'space-between' }}>
           <Text strong>{isAssistant ? 'AI' : t('label.user')}</Text>
-          <Space size={4}>
+          <Space size={4} wrap>
             {message.createdAt && (
               <Text type="secondary" style={{ fontSize: 11 }}>
                 {dayjs(message.createdAt).format('HH:mm')}

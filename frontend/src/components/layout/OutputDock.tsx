@@ -113,7 +113,7 @@ export default function OutputDock() {
         style={{
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between',
+          justifyContent: 'space-between', flexWrap: 'wrap', gap: 8,
           padding: '6px 10px',
           borderBottom: '1px solid var(--app-border, rgba(128,128,128,0.15))',
         }}

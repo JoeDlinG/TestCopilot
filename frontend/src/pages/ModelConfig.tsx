@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Card, Table, Button, Modal, Form, Input, Select, Switch, Space, Tag,
+  Card, Button, Modal, Form, Input, Select, Switch, Space, Tag,
   message, Popconfirm, Typography, Empty, Drawer,
 } from 'antd'
 import {
@@ -12,6 +12,7 @@ import { _errorMessage } from '../services/apiHelper'
 import { extractData, handleApiError } from '../services/apiHelper'
 import { PROVIDERS, type AIModel, type AIModelConfigRequest, type AIChatMessage } from '../types'
 import { useI18n } from '../i18n'
+import { DataTable } from '../components/ui'
 
 const { Title, Text } = Typography
 
@@ -205,8 +206,9 @@ export default function ModelConfig() {
       title: t('col.name'),
       dataIndex: 'name',
       key: 'name',
+      width: 220,
       render: (name: string, r: AIModel) => (
-        <Space>
+        <Space wrap size={4}>
           <ApiOutlined />
           {name}
           {r.is_default && <Tag color="green">{t('status.default')}</Tag>}
@@ -217,17 +219,21 @@ export default function ModelConfig() {
       title: t('col.vendor'),
       dataIndex: 'provider',
       key: 'provider',
+      width: 130,
       render: (p: string) => <Tag>{PROVIDERS[p]?.label || p}</Tag>,
     },
     {
       title: t('col.model'),
       dataIndex: 'model_name',
       key: 'model_name',
+      width: 180,
+      ellipsis: true,
     },
     {
       title: t('label.baseUrl'),
       dataIndex: 'base_url',
       key: 'base_url',
+      width: 240,
       ellipsis: true,
       render: (v: string) => v || <Text type="secondary">{t('status.default')}</Text>,
     },
@@ -235,6 +241,7 @@ export default function ModelConfig() {
       title: t('col.status'),
       dataIndex: 'status',
       key: 'status',
+      width: 110,
       render: (s: string) => (
         <Tag color={s === 'active' ? 'green' : s === 'error' ? 'red' : 'default'}>
           {s === 'active' ? t('status.active') : s === 'error' ? t('status.error') : t('status.inactive')}
@@ -244,8 +251,9 @@ export default function ModelConfig() {
     {
       title: t('col.actions'),
       key: 'actions',
+      width: 320,
       render: (_: any, record: AIModel) => (
-        <Space>
+        <Space wrap size={4}>
           {!record.is_default && (
             <Button
               size="small"
@@ -275,7 +283,7 @@ export default function ModelConfig() {
 
   return (
     <div className="page-container">
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
         <div>
           <Title level={3} style={{ margin: 0 }}>{t('page.modelConfig')}</Title>
           <Text type="secondary">{t('model.configDesc')}</Text>
@@ -287,11 +295,16 @@ export default function ModelConfig() {
       </div>
 
       <Card>
-        <Table
+        {/* DataTable (not a bare <Table>): the frontend table spec requires an
+            explicit width per column plus scroll.x, otherwise the action
+            buttons are pushed past the right edge on a narrow window
+            (issue #36). */}
+        <DataTable
           columns={columns}
           dataSource={models}
           rowKey="id"
           loading={loading}
+          scrollX={1200}
           pagination={false}
           locale={{
             emptyText: (

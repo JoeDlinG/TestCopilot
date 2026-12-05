@@ -317,13 +317,15 @@ function TerminalWindow({ deviceId }: { deviceId: string }) {
       {/* Toolbar */}
       <div style={{
         display: 'flex',
+        flexWrap: 'wrap',
+        gap: '4px 8px',
         justifyContent: 'space-between',
         alignItems: 'center',
         padding: '8px 12px',
         borderBottom: '1px solid var(--term-border)',
         background: 'var(--term-chrome)',
       }}>
-        <Space>
+        <Space wrap>
           <Text style={{ color: 'var(--term-fg)', fontSize: 13 }}>
             {tab.deviceName}
           </Text>
@@ -331,7 +333,7 @@ function TerminalWindow({ deviceId }: { deviceId: string }) {
             {isOpen ? t('status.connected') : t('status.disconnected')}
           </Tag>
         </Space>
-        <Space>
+        <Space wrap>
           <Tooltip title={tab.listening ? t('btn.stopListen') : t('term.startLive')}>
             <Button
               size="small"
@@ -393,6 +395,7 @@ function TerminalWindow({ deviceId }: { deviceId: string }) {
       {/* Command input */}
       <div style={{
         display: 'flex',
+        flexWrap: 'wrap',
         gap: 8,
         padding: '8px 12px',
         borderTop: '1px solid var(--term-border)',
@@ -404,6 +407,8 @@ function TerminalWindow({ deviceId }: { deviceId: string }) {
           onKeyDown={handleKeyDown}
           placeholder={t('term.inputFull')}
           style={{
+            flex: '1 1 180px',
+            minWidth: 0,
             background: 'var(--term-input-bg)',
             border: '1px solid var(--term-input-border)',
             color: 'var(--term-fg)',
@@ -580,11 +585,14 @@ export default function DebugTerminal() {
   }
 
   return (
-    <div style={{ display: 'flex', height: 'calc(100vh - 64px)', minWidth: 860, overflow: 'hidden' }}>
+    // minWidth: 860 used to force a page-level horizontal scroll on any window
+    // narrower than that, hiding the right-hand command column off-screen
+    // (issue #36). The three columns now shrink instead.
+    <div style={{ display: 'flex', height: 'calc(100vh - 64px)', minWidth: 0, overflow: 'hidden' }}>
       {/* Left sidebar - Device list */}
       <div style={{
-        width: 250,
-        minWidth: 250,
+        flex: '0 1 250px',
+        minWidth: 140,
         borderRight: '1px solid var(--app-border)',
         background: 'var(--app-surface-muted)',
         display: 'flex',
@@ -595,7 +603,7 @@ export default function DebugTerminal() {
           padding: '12px 16px',
           borderBottom: '1px solid var(--app-border)',
           display: 'flex',
-          justifyContent: 'space-between',
+          justifyContent: 'space-between', flexWrap: 'wrap', gap: 8,
           alignItems: 'center',
         }}>
           <Title level={5} style={{ margin: 0 }}>{t('card.connectedDevices')}</Title>
@@ -631,8 +639,8 @@ export default function DebugTerminal() {
                     transition: 'all 0.2s',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Space>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Space wrap>
                       <ApiOutlined style={{ color: isActive ? 'var(--app-accent)' : 'var(--term-fg-muted)' }} />
                       <Text
                         strong={isActive}
@@ -664,7 +672,7 @@ export default function DebugTerminal() {
       </div>
 
       {/* Right area - Terminal windows */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {Object.keys(tabs).length === 0 ? (
           <div style={{
             flex: 1,
@@ -708,8 +716,8 @@ export default function DebugTerminal() {
           earlier command meant retyping it, so the per-device history now has
           its own column and inserts straight into the input box. */}
       <div style={{
-        width: 260,
-        minWidth: 260,
+        flex: '0 1 260px',
+        minWidth: 150,
         borderLeft: '1px solid var(--app-border)',
         background: 'var(--app-surface-muted)',
         display: 'flex',

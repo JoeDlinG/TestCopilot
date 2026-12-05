@@ -174,13 +174,14 @@ export default function DbcSignalPicker({ open, onCancel, onSelect }: Props) {
               loading={loading}
               dataSource={files}
               pagination={false}
+              scroll={{ x: 'max-content' }}
               columns={fileColumns as any}
             />
           )}
         </>
       ) : (
         <>
-          <Space style={{ marginBottom: 10, width: '100%', justifyContent: 'space-between' }}>
+          <Space wrap style={{ marginBottom: 10, width: '100%', justifyContent: 'space-between' }}>
             <Button size="small" icon={<ArrowLeftOutlined />} onClick={() => setCurrent(null)}>
               {t('dbc.back')}
             </Button>

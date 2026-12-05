@@ -75,8 +75,11 @@ export default function SessionList() {
   }
 
   return (
-    <div className="chat-session-list" style={{ width: 240, flexShrink: 0 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+    // Shrinks (down to 180px) instead of pinning 240px, so a narrow window
+    // still leaves the chat column usable; the media query in index.css hides
+    // it entirely on phones (issue #36).
+    <div className="chat-session-list" style={{ flex: '0 1 240px', minWidth: 180 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
         <Text strong>{t('label.sessions')}</Text>
         <Tooltip title={t('btn.newSession')}>
           <Button size="small" type="text" icon={<PlusOutlined />} onClick={handleNew} />

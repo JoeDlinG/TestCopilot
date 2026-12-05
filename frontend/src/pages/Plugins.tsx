@@ -190,7 +190,7 @@ function PluginManagement({ onOpenTab }: { onOpenTab?: (tab: string) => void }) 
 
   return (
     <div className="page-container">
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
         <div>
           <Title level={3} style={{ margin: 0 }}>{t('tab.manage')}</Title>
           <Text type="secondary">{t('plugin.extendDesc')}</Text>
@@ -234,7 +234,7 @@ function PluginManagement({ onOpenTab }: { onOpenTab?: (tab: string) => void }) 
       </Card>
 
       <Card style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 12 }}>
           <Text strong>{t('card.discoveredPlugins')}</Text>
           <Button size="small" icon={<ReloadOutlined />} loading={discovering} onClick={loadDiscovered}>{t('btn.scan')}</Button>
         </div>

@@ -309,17 +309,23 @@ export default function AppLayout() {
       <Layout style={{ minWidth: 0 }}>
         <Header
           style={{
-            padding: '0 16px',
+            padding: '8px 16px',
             background: token.colorBgContainer,
             display: 'flex',
+            flexWrap: 'wrap',
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: '4px 8px',
             borderBottom: `1px solid ${token.colorBorderSecondary}`,
-            height: componentTokens.headerHeight,
-            lineHeight: `${componentTokens.headerHeight}px`,
+            // auto height + min-height: on a narrow window the two groups wrap
+            // onto a second line instead of pushing 重启软件 past the right
+            // edge, and the shell never needs a horizontal scroll (issue #36).
+            height: 'auto',
+            minHeight: componentTokens.headerHeight,
+            lineHeight: 1.5,
           }}
         >
-          <Space size={4}>
+          <Space size={4} wrap>
             <Button
               type="text"
               disabled={immersive}
@@ -337,7 +343,7 @@ export default function AppLayout() {
                 </Button>
               </Tooltip>
             )}
-            <span data-tour="topmenus" style={{ display: 'inline-flex', gap: 4 }}>
+            <span data-tour="topmenus" style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
               {TOP_MENUS.map((menu) => (
                 <Dropdown
                   key={menu.key}
@@ -377,7 +383,7 @@ export default function AppLayout() {
             </span>
           </Space>
 
-          <Space size={8}>
+          <Space size={8} wrap>
             <Tooltip title={t('common.language')}>
               <Select
                 value={locale}

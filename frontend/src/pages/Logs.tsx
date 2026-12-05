@@ -140,7 +140,7 @@ export default function Logs() {
 
   return (
     <div className="page-container">
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>{t('label.commLog')}</Title>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={() => loadLogs()}>{t('common.refresh')}</Button>

@@ -365,7 +365,7 @@ export default function CustomDashboard() {
       >
         <div
           style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8,
             padding: bigMode ? '10px 16px' : '6px 10px',
             borderBottom: `1px solid ${bigMode ? 'rgba(255,255,255,0.10)' : 'var(--app-border)'}`,
             cursor: editMode && !bigMode ? 'move' : 'default',

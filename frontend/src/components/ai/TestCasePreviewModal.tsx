@@ -131,6 +131,7 @@ export default function TestCasePreviewModal({
               columns={columns}
               pagination={false}
               size="small"
+              scroll={{ x: 'max-content' }}
             />
           ) : (
             <Empty description="该用例没有步骤" />

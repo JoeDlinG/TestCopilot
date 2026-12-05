@@ -565,14 +565,21 @@ export default function AIChat() {
       <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
         <SessionList />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+          {/* Title + model picker: wraps instead of pushing 清空对话 off-screen
+              once the window is dragged narrower (issue #36). */}
+          <div
+            style={{
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+              justifyContent: 'space-between', gap: '8px 12px', marginBottom: 16,
+            }}
+          >
             <Title level={3} style={{ margin: 0 }}>AI {t('label.assistant')}</Title>
-        <Space>
+        <Space wrap>
           <Select
             placeholder={t('ph.pickModel')}
             value={activeModel || undefined}
             onChange={setActiveModel}
-            style={{ width: 280 }}
+            style={{ width: 280, maxWidth: '100%' }}
             options={models.map((m) => ({ label: `${m.name} (${m.provider})`, value: m.id }))}
             notFoundContent={
               <Empty description={t('msg.noModelYet')} image={Empty.PRESENTED_IMAGE_SIMPLE}>
@@ -655,7 +662,7 @@ export default function AIChat() {
                 <div style={OUTPUT_STYLE}>
                   {testCaseResult ? (
                     <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                         <Title level={5} style={{ margin: 0 }}>{t('card.aiResult')}</Title>
                         {caseCount > 0 && (
                           <Button
@@ -677,7 +684,7 @@ export default function AIChat() {
                             placeholder={t('ph.refineInstruction')}
                             autoSize={{ minRows: 2, maxRows: 5 }}
                           />
-                          <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8 }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
                               AI {t('tip.refineResult')}
                             </Text>
@@ -928,12 +935,15 @@ export default function AIChat() {
           />
           {slashOpen && slashMatches.length > 0 && (
             <div
+              data-testid="slash-menu"
               style={{
                 position: 'absolute', bottom: '100%', left: 0, right: 0,
                 marginBottom: 4, background: 'var(--app-surface-muted)',
                 border: '1px solid var(--app-border)', borderRadius: 8,
                 boxShadow: '0 4px 16px rgba(0, 0, 0, 0.12)', zIndex: 10,
-                overflow: 'hidden',
+                // Never grow past the viewport on a short / resized window
+                // (issue #36): scroll inside the menu instead of overflowing.
+                maxHeight: 'min(240px, 50vh)', overflowY: 'auto', overflowX: 'hidden',
               }}
             >
               {slashMatches.map((c, i) => (
@@ -941,8 +951,8 @@ export default function AIChat() {
                   key={c.command}
                   onMouseDown={(e) => { e.preventDefault(); c.action(''); setInput('') }}
                   style={{
-                    display: 'flex', gap: 8, alignItems: 'center', padding: '8px 12px',
-                    cursor: 'pointer',
+                    display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center',
+                    padding: '8px 12px', cursor: 'pointer', wordBreak: 'break-word',
                     background: i === activeSlash ? 'var(--app-accent-subtle)' : undefined,
                   }}
                 >
@@ -954,8 +964,24 @@ export default function AIChat() {
             </div>
           )}
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 12 }}>
-          <Space>
+        {/* Toolbar. It used to be one non-wrapping row of two antd <Space>
+            groups, so dragging the window narrower pushed 查询数据库 / 生成测试用例 /
+            发送 past the right edge and the only way back was a horizontal
+            scroll nobody could see (issue #36). Plain flex groups that wrap
+            keep every action inside the visible area at any width. */}
+        <div
+          data-testid="chat-toolbar"
+          style={{
+            display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+            justifyContent: 'space-between', gap: '8px 12px', marginTop: 12, minWidth: 0,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+              gap: 8, minWidth: 0, flex: '1 1 auto',
+            }}
+          >
             <Upload
               beforeUpload={(file) => { addFiles([file as any]); return false }}
               showUploadList={false}
@@ -972,7 +998,8 @@ export default function AIChat() {
             <Select
               mode="multiple" allowClear
               value={selectedSkills} onChange={setSelectedSkills}
-              style={{ minWidth: 260 }} maxTagCount="responsive"
+              style={{ flex: '1 1 200px', minWidth: 0, maxWidth: 320 }}
+              maxTagCount="responsive"
               placeholder={<span><ApiOutlined />{t('btn.importSkillKb')}</span>}
               options={allSkills.map((s) => ({
                 label: s.builtin ? `⚡ ${s.name}（${t('label.builtin')}` : `${s.name} (${s.protocol})`,
@@ -982,8 +1009,13 @@ export default function AIChat() {
             {selectedSkills.length > 0 && (
               <Tag color="blue">{t('status.enabled')} {selectedSkills.length} {t('unit.skills')}</Tag>
             )}
-          </Space>
-          <Space>
+          </div>
+          <div
+            style={{
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+              gap: 8, minWidth: 0, flex: '0 1 auto', marginLeft: 'auto',
+            }}
+          >
             <Button icon={<SearchOutlined />} onClick={() => handleNaturalQuery()}
               disabled={!activeModel || !input.trim()} loading={queryLoading}>{t('btn.queryDb')}</Button>
             <Button icon={<DiffOutlined />} onClick={() => handleGenerateTestCases()}
@@ -994,7 +1026,7 @@ export default function AIChat() {
               <Button type="primary" icon={<SendOutlined />} onClick={handleChat}
                 disabled={!activeModel || (!input.trim() && attachments.length === 0)}>{t('btn.send')}</Button>
             )}
-          </Space>
+          </div>
         </div>
         {attachments.some((a) => a.kind === 'image') && (
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>{t('tip.imageUnsupported')}</Text>
