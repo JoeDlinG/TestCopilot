@@ -22,7 +22,7 @@ def _bundled_dir(name: str) -> str:
 
 class Settings(BaseSettings):
     APP_NAME: str = "AITestLab"
-    APP_VERSION: str = "2.3.16"
+    APP_VERSION: str = "2.3.17"
     DEBUG: bool = True
 
     # Database

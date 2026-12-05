@@ -4,6 +4,68 @@
 
 ---
 
+## 2026-12-05: 非全屏窗口布局修复 + AI 助手 CAN DBC 支持（v2.3.17）
+
+### 范围
+
+本版合并两项交付：**Issue #36**（非全屏缩放后按钮/对话框越界）+ **Issue #35**（AI 助手一等 `.dbc`
+附件与 DBC 解析 Skill）。前者按用户备注「遍历其他窗口」，用真实浏览器审计扫描全部页面，而不是只修
+截图里的 AI 助手工具栏；后者把 DBC 从「独立数据库页」接入 AI 对话与用例生成全链路。分支
+`TestCopilot_LabApp`，提交 `59ce348`（布局）→ `da0319d`（DBC AI）→ 本版版本 bump 与打包。
+
+### Issue #36｜非全屏缩放后控件越界
+
+| 问题 | 修复 |
+|---|---|
+| AI 助手工具栏「查询数据库」被窗口右缘截断、「生成测试用例/发送」不可见 | 工具栏与标题行拆为可换行 flex 组；模型/技能 Select 可收缩（去掉固定 `minWidth:260`）；`data-testid="chat-toolbar"` 便于回归 |
+| 顶栏极窄窗口溢出 | `AppLayout` Header 改自适应高度 + `flexWrap`，两处 `<Space wrap>` |
+| 调试终端整页横向滚动 | 去掉整页 `minWidth:860`，三列可收缩，终端工具栏/命令输入行可换行 |
+| 模型配置操作按钮被挤出卡片 | 裸 `<Table>` 改 `DataTable` + 6 列显式宽度 + `scrollX=1200` |
+| 表格内控件压到右邻列 | 全站 14 处 antd `<Table>` 补 `scroll.x`（遵守 `docs/FRONTEND_TABLE_SPEC.md`） |
+| 弹窗页脚按钮被挤出视口 | `.ant-modal-body { max-height: calc(100vh - 260px); overflow-y:auto }`，弹窗打开时 resize 仍留在视口内 |
+| 其他窗口遍历 | 会话侧栏改可收缩；设备/插件/用例/执行/日志/报表/项目/看板/执行计划/技能/插件编辑/DBC 等页面统一补 `flexWrap`；slash 菜单限高并可滚动 |
+
+- 新增 `Test/e2e_responsive_layout.py`：真实 Chromium，16 路由 × 3 视口 + 工具栏 resize（1100/900/760）
+  + slash 菜单 + 技能下拉 + 4 页弹窗（含「弹窗打开时 resize」），断言控件不越界、无页级横向滚动、
+  弹窗不超视口；合法滚动容器白名单 + `text-overflow:ellipsis` 排除误报。**189 PASS / 0 FAIL**。
+- 新增 `Test/test_responsive_layout.py`（注册 `run_all.sh`）：7 类源码契约守门（space-between 可换行、
+  工具栏 testid、Select 可收缩、菜单限高、无整页大 minWidth、全部 Table 有 scroll.x、弹窗高度封顶、
+  浏览器套件存在），防逻辑退化后被覆盖。
+
+### Issue #35｜AI 助手 CAN DBC 支持
+
+| 需求 | 实现 |
+|---|---|
+| FR1 `.dbc` 一等文件类型 | 附件选择器加 `.dbc`；附件自动导入持久化 DBC 库，成功/复用/编码/失败反馈可读，附件区标记「已导入」；响应无文件记录不再提示成功 |
+| FR2 DBC 查看入口 | AI 助手新增 DBC 页签，与「DBC 数据库」页共用 `components/dbc/DbcViewer.tsx`；文件列表（名称/大小/时间/报文数/信号数/删除）、报文列表（CAN ID + 帧型/DLC/发送节点/信号数）、信号详情（起始位/位长/字节序/符号/系数/偏移/量程+单位/枚举表/备注）；按报文名、CAN ID、信号名搜索；说明 `物理值 = 原始值 × 系数 + 偏移` |
+| FR3 DBC 解析 Skill | 新增内置 Skill `__builtin_dbc`（导入后自动启用）+ `services/dbc_ai.py`；`GET /api/dbc/resolve` 跨文件按报文名/CAN ID/信号名定位，命中带来源文件，同名歧义列候选；对话只注入真实定义，未导入 DBC 明确禁止编造 |
+| FR4 自然语言生成用例 | 生成前确定性校验：未导入 / 报文不存在 / 歧义 / 超量程 / 枚举未定义一律拒绝且不调模型；歧义弹候选后带 `dbc_message_id` 重跑；结果标 `dbc_source` 来源文件与报文，冲突解析项标 `dbc_warnings` |
+
+- 窄窗口适配：DBC 详情用可折叠报文卡片 + 自适应信号卡片替代宽表格，避免 AI 页签内横向截断（遵守 #36 约束）。
+- 新增 `Test/test_dbc_ai_skill.py`（定位/歧义/拒绝/留痕/HTTP 契约，注册 `run_all.sh`）；
+  新增 `Test/e2e_dbc_ai.py`（真实 Chromium：附件导入、页签浏览、搜索、拒绝、候选选择）**26 PASS**；
+  `Test/test_dbc_ui_contract.py` 断言迁移到共享组件并新增 AI 助手 DBC 契约。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| `Test/e2e_responsive_layout.py`（#36） | **189 PASS / 0 FAIL**（#35 新增页签后复测仍全绿） |
+| `Test/e2e_dbc_ai.py`（#35） | **26 PASS / 0 FAIL** |
+| 后端回归（28 套件） | **28 PASS / 0 FAIL** |
+| `npm run build`（tsc + i18n-guard + vite） | 通过；分包 0 个 2-环；i18n 硬编码中文 222 ≤ 基线 223 |
+| DBC 解析正确性 | `test_dbc_import_and_parse`（cantools 交叉校验）全 PASS |
+| 安装版 | `AITestLab-Setup-v2.3.17.exe` 重新打包，覆盖 #36 + #35 全部改动 |
+
+### 说明
+
+- **Issue #36 已关闭**（completed）；**Issue #35 在本版打包后关闭**（AC8 要求安装版与 Web 端一致）。
+- 未涉及 CAN 硬件实机收发、BLF/ASC 解析、DBC 编辑写回（均为非目标）。
+- 版本口径四处统一 `2.3.17`：`backend/aitestlab.nsi` 的 `APP_VERSION`、`backend/app/core/config.py`
+  的 `APP_VERSION`、本记录与看板抬头、运行时 `/api/health`；NSIS 保持 UTF-8 BOM + `Unicode true`。
+
+---
+
 ## 2026-11-30: AI 生成测试用例时直接内置结果解析与判断（v2.3.16）
 
 ### 范围

@@ -1,7 +1,7 @@
 # 项目看板 — AITestLab
 
 > 项目进展与计划同步看板。本文件用于快速同步各模块状态，详细变更见 `HISTORY.md`，使用说明见 `README.md`。
-> 最后更新：2026-11-30（v2.3.16，AI 生成用例时内置解析与判断，详见 HISTORY.md）
+> 最后更新：2026-12-05（v2.3.17，非全屏窗口布局修复 + AI 助手 CAN DBC 支持，详见 HISTORY.md）
 
 ---
 
@@ -72,6 +72,8 @@
 | #1 | enhancement | 流程图编辑器交互增强：节点复制/粘贴 + 节点类型切换 | ✅ 已实现 → v0.5.0（分支 `feature/flow-enhancements`） |
 | #5 | enhancement | 新增「初始化 / 重置」节点：自定义变量并赋值 | ✅ 已实现 → v0.6.0（分支 `feature/flow-enhancements`） |
 | #4 | enhancement | 所有节点支持输入参数与输出返回值，后续节点可引用前序输出 | ✅ 已实现 → v0.7.0（分支 `feature/flow-enhancements`） |
+| #36 | bug | 非全屏缩放后按钮/对话框错位、遮挡、超出界面 | ✅ 已修复 → v2.3.17（分支 `TestCopilot_LabApp`）；189 项浏览器断言全绿 |
+| #35 | enhancement | AI 助手新增 CAN DBC 支持（一等附件/查看/Skill/自然语言生成） | ✅ 已实现 → v2.3.17（分支 `TestCopilot_LabApp`）；26 项浏览器断言全绿 |
 
 - **v0.4.0**（bug 修复版，master）：#6 / #2 / #3，备份 tag `backup-2026-10-05`
 - **v0.5.0**（增强版，分支 `feature/flow-enhancements`）：#1 节点复制/粘贴（Ctrl+C/V、Ctrl+D）+ 节点类型就地切换
@@ -121,6 +123,7 @@
   且单击展开/双击全屏、插件三路由合并为单一 `/plugins`（Tab）、⌘K 命令面板、调试终端补第三栏
   「指令/历史」、流程图沉浸模式、项目向导、剩余表格页 `DataTable` 收尾、焦点环与减弱动效
   - 增强功能（#1 → #5 → #4 → Skill/插件编辑器 → 延时/并行执行）在新分支 `feature/flow-enhancements` 上逐个版本推进
+- **v2.3.17**（增强 + 修复版，分支 `TestCopilot_LabApp`）：#36 非全屏缩放布局修复（遍历全站窗口）+ #35 AI 助手 CAN DBC 一等附件与解析 Skill
 
 ## 🔧 进行中 (In Progress)
 
@@ -129,6 +132,20 @@
 ---
 
 ## ✅ 已完成 (Done) — 最近更新
+
+### v2.3.17 — 非全屏窗口布局修复 + AI 助手 CAN DBC 支持（2026-12-05，分支 `TestCopilot_LabApp`）
+
+- [x] **Issue #36 布局修复**：AI 助手工具栏、顶栏、调试终端、会话侧栏改为可换行/可收缩；
+      全站 14 处 Table 补 `scroll.x`；裸表格改 `DataTable` + 显式列宽；弹窗高度封顶 + 内部滚动；
+      按用户备注遍历其他窗口统一补 `flexWrap`
+- [x] **Issue #35 AI 助手 DBC 支持**：`.dbc` 一等附件（自动导入持久化库）、AI 助手 DBC 页签
+      （与数据库页共用 `DbcViewer`：文件/报文/信号详情 + 搜索）、内置 `__builtin_dbc` Skill、
+      `GET /api/dbc/resolve` 跨文件定位；自然语言生成用例先看确定性校验（未导入/不存在/歧义/
+      超量程/枚举未定义一律拒绝），结果标注来源与冲突告警
+- [x] **回归门禁**：新增 `test_responsive_layout`（源码契约）、`e2e_responsive_layout`（189 断言）、
+      `test_dbc_ai_skill`（后端语义层）、`e2e_dbc_ai`（26 项浏览器），均挂 `run_all.sh`
+- [x] 验证：28 套件 PASS / 0 FAIL；i18n 硬编码中文 222 ≤ 基线 223；vite 分包 0 个 2-环
+- [x] **发布口径**：版本四处统一 `2.3.17`；`AITestLab-Setup-v2.3.17.exe` 重新打包；Issue #36/#35 均关闭
 
 ### v2.3.15 — DBC 导入「成功但空白」全链路修复 + exe 独立窗口（2026-11-28，分支 `TestCopilot_LabApp`）
 
